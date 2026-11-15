@@ -1,0 +1,18 @@
+{
+    // Mutation testing covers the logic that has unit tests: keeping stored secrets in the gateway configuration.
+    "source": {
+        "directories": [
+            "src/Form"
+        ]
+    },
+    "phpUnit": {
+        "customPath": "vendor/bin/phpunit"
+    },
+    "testFrameworkOptions": "--testsuite=unit",
+    "logs": {
+        "text": "var/infection.log",
+        "github": true
+    },
+    "minMsi": 80,
+    "minCoveredMsi": 80
+}

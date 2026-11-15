@@ -1,0 +1,11 @@
+refberg_paynow:
+    gateway_factory:
+        refberg_paynow: Paynow
+    form:
+        gateway_configuration:
+            environment: Environment
+            environment_sandbox: Sandbox
+            environment_production: Production
+            api_key: API key
+            signature_key: Signature key
+            secret_help: Stored encrypted. Leave empty to keep the current value.

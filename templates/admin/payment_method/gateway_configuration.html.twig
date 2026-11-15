@@ -1,0 +1,9 @@
+{% set config = hookable_metadata.context.form.gatewayConfig.config %}
+
+<div class="col-12">
+    <div class="row">
+        <div class="col-12 col-md-6">{{ form_row(config.environment) }}</div>
+        <div class="col-12 col-md-6">{{ form_row(config.api_key) }}</div>
+        <div class="col-12 col-md-6">{{ form_row(config.signature_key) }}</div>
+    </div>
+</div>
