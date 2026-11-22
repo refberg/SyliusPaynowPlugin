@@ -8,12 +8,16 @@ use PHPUnit\Framework\TestCase;
 use Refberg\SyliusPaynowPlugin\Api\PaynowClient;
 use Refberg\SyliusPaynowPlugin\Api\PaynowClientInterface;
 use Refberg\SyliusPaynowPlugin\Command\CapturePaymentRequest;
+use Refberg\SyliusPaynowPlugin\Command\NotifyPaymentRequest;
 use Refberg\SyliusPaynowPlugin\Command\StatusPaymentRequest;
 use Refberg\SyliusPaynowPlugin\CommandHandler\CapturePaymentRequestHandler;
+use Refberg\SyliusPaynowPlugin\CommandHandler\NotifyPaymentRequestHandler;
 use Refberg\SyliusPaynowPlugin\CommandHandler\StatusPaymentRequestHandler;
 use Refberg\SyliusPaynowPlugin\Config\CredentialsResolverInterface;
 use Refberg\SyliusPaynowPlugin\DependencyInjection\RefbergSyliusPaynowExtension;
 use Refberg\SyliusPaynowPlugin\Form\Type\PaynowGatewayConfigurationType;
+use Refberg\SyliusPaynowPlugin\Notification\NotificationParser;
+use Refberg\SyliusPaynowPlugin\Notification\NotificationParserInterface;
 use Refberg\SyliusPaynowPlugin\Order\ExternalIdGenerator;
 use Refberg\SyliusPaynowPlugin\Order\ExternalIdGeneratorInterface;
 use Refberg\SyliusPaynowPlugin\Order\PaymentRequestBodyFactory;
@@ -132,6 +136,27 @@ final class RefbergSyliusPaynowExtensionTest extends TestCase
         $commandProvider = $container->getDefinition('refberg_paynow.command_provider.status');
         self::assertSame([StatusPaymentRequest::class], $commandProvider->getArguments());
         self::assertSame([['action' => 'status']], $commandProvider->getTag('refberg_paynow.command_provider'));
+    }
+
+    public function test_notify_is_handled_on_the_payment_request_bus_with_the_notification_parser(): void
+    {
+        $container = self::container();
+
+        (new RefbergSyliusPaynowExtension())->load([], $container);
+
+        self::assertSame(NotificationParser::class, $container->getDefinition(NotificationParserInterface::class)->getClass());
+
+        $handler = $container->getDefinition(NotifyPaymentRequestHandler::class);
+        self::assertSame([['bus' => 'sylius.payment_request.command_bus']], $handler->getTag('messenger.message_handler'));
+        self::assertSame([['channel' => 'paynow']], $handler->getTag('monolog.logger'));
+        self::assertEquals(new Reference(NotificationParserInterface::class), $handler->getArgument(2));
+        self::assertEquals(new Reference(PaymentSynchronizerInterface::class), $handler->getArgument(3));
+        self::assertEquals(new Reference(PaymentLockerInterface::class), $handler->getArgument(4));
+        self::assertEquals(new Reference('sylius.repository.payment_request'), $handler->getArgument('$paymentRequestRepository'));
+
+        $commandProvider = $container->getDefinition('refberg_paynow.command_provider.notify');
+        self::assertSame([NotifyPaymentRequest::class], $commandProvider->getArguments());
+        self::assertSame([['action' => 'notify']], $commandProvider->getTag('refberg_paynow.command_provider'));
     }
 
     public function test_gateway_configuration_type_is_registered_for_the_paynow_gateway(): void

@@ -1,10 +1,11 @@
 {
-    // Mutation testing covers the logic that has unit tests: gateway configuration, credentials, signatures, the API client, payment requests and payment details.
+    // Mutation testing covers the logic that has unit tests: gateway configuration, credentials, signatures, notification parsing, the API client, payment requests and payment details.
     "source": {
         "directories": [
             "src/Api",
             "src/Config",
             "src/Form",
+            "src/Notification",
             "src/Order",
             "src/Payment",
             "src/Signature"

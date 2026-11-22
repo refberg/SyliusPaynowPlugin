@@ -7,13 +7,17 @@ namespace Symfony\Component\DependencyInjection\Loader\Configurator;
 use Refberg\SyliusPaynowPlugin\Api\PaynowClient;
 use Refberg\SyliusPaynowPlugin\Api\PaynowClientInterface;
 use Refberg\SyliusPaynowPlugin\Command\CapturePaymentRequest;
+use Refberg\SyliusPaynowPlugin\Command\NotifyPaymentRequest;
 use Refberg\SyliusPaynowPlugin\Command\StatusPaymentRequest;
 use Refberg\SyliusPaynowPlugin\CommandHandler\CapturePaymentRequestHandler;
+use Refberg\SyliusPaynowPlugin\CommandHandler\NotifyPaymentRequestHandler;
 use Refberg\SyliusPaynowPlugin\CommandHandler\StatusPaymentRequestHandler;
 use Refberg\SyliusPaynowPlugin\CommandProvider\PaymentRequestCommandProvider;
 use Refberg\SyliusPaynowPlugin\Config\CredentialsResolver;
 use Refberg\SyliusPaynowPlugin\Config\CredentialsResolverInterface;
 use Refberg\SyliusPaynowPlugin\Form\Type\PaynowGatewayConfigurationType;
+use Refberg\SyliusPaynowPlugin\Notification\NotificationParser;
+use Refberg\SyliusPaynowPlugin\Notification\NotificationParserInterface;
 use Refberg\SyliusPaynowPlugin\Order\ExternalIdGenerator;
 use Refberg\SyliusPaynowPlugin\Order\ExternalIdGeneratorInterface;
 use Refberg\SyliusPaynowPlugin\Order\PaymentRequestBodyFactory;
@@ -59,6 +63,8 @@ return static function (ContainerConfigurator $container): void {
         ])
         ->tag('monolog.logger', $channel);
 
+    $services->set(NotificationParserInterface::class, NotificationParser::class)->args([service(SignatureVerifierInterface::class)]);
+
     // Payments
     $services->set(ExternalIdGeneratorInterface::class, ExternalIdGenerator::class);
     $services->set(PaymentRequestBodyFactoryInterface::class, PaymentRequestBodyFactory::class)
@@ -95,6 +101,7 @@ return static function (ContainerConfigurator $container): void {
     $commands = [
         'capture' => [CapturePaymentRequest::class, [PaymentRequestInterface::ACTION_CAPTURE, PaymentRequestInterface::ACTION_AUTHORIZE]],
         'status' => [StatusPaymentRequest::class, [PaymentRequestInterface::ACTION_STATUS]],
+        'notify' => [NotifyPaymentRequest::class, [PaymentRequestInterface::ACTION_NOTIFY]],
     ];
     foreach ($commands as $name => [$commandClass, $actions]) {
         $definition = $services->set('refberg_paynow.command_provider.' . $name, PaymentRequestCommandProvider::class)
@@ -119,6 +126,11 @@ return static function (ContainerConfigurator $container): void {
             service(PaymentSynchronizerInterface::class),
             service(PaymentLockerInterface::class),
         ],
+        NotifyPaymentRequestHandler::class => [
+            service(NotificationParserInterface::class),
+            service(PaymentSynchronizerInterface::class),
+            service(PaymentLockerInterface::class),
+        ],
     ];
     foreach ($handlers as $class => $arguments) {
         $services->set($class)
@@ -126,7 +138,9 @@ return static function (ContainerConfigurator $container): void {
             ->tag('messenger.message_handler', ['bus' => 'sylius.payment_request.command_bus'])
             ->tag('monolog.logger', $channel);
     }
-    $services->get(StatusPaymentRequestHandler::class)->arg('$paymentRequestRepository', service('sylius.repository.payment_request'));
+    foreach ([StatusPaymentRequestHandler::class, NotifyPaymentRequestHandler::class] as $class) {
+        $services->get($class)->arg('$paymentRequestRepository', service('sylius.repository.payment_request'));
+    }
 
     // HTTP responses (shop pay page)
     $services->set('refberg_paynow.http_response_provider', ActionsHttpResponseProvider::class)

@@ -14,3 +14,5 @@
 - When the customer comes back from Paynow, the payment status is read from the Paynow API: a confirmed payment
   marks the order as paid, and a rejected, expired, abandoned or cancelled one lets the customer pay again.
   Coming back without paying changes nothing. Paynow notifications are not handled yet.
+- Handling of a signed Paynow notification: the signature is verified against the raw body and the payment
+  status is read from the Paynow API. The notify endpoint accepts Paynow notifications in a later step.
