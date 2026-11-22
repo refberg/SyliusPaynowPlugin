@@ -27,6 +27,12 @@ Każda notyfikacja jest weryfikowana podpisem, a status płatności jest zawsze 
 Wyłącz w panelu Paynow ponawianie odrzuconych lub nieudanych płatności: ponowienie tworzy nową płatność Paynow,
 której plugin nie wiąże z zamówieniem.
 
+Notyfikacje z brakującym lub niepoprawnym nagłówkiem `Signature` albo niepoprawnym body dostają HTTP 400 i nie są
+zapisywane. Notyfikacje, do których nie pasuje żadna płatność, dostają HTTP 404. Gdy API Paynow jest niedostępne albo
+metoda płatności nie ma danych dostępowych, endpoint odpowiada HTTP 5xx, a płatność kończy późniejsza notyfikacja.
+Działa to tylko przy synchronicznym transporcie payment requestów (`sync://`): przy asynchronicznym endpoint odpowiada
+przed obsługą notyfikacji.
+
 ## Wymagania
 
 - PHP 8.2 lub nowszy

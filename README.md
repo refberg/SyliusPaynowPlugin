@@ -28,6 +28,12 @@ Each notification is verified with its signature, and the payment status is alwa
 Disable the retrying of rejected or failed payments in the Paynow panel: a retry creates a new Paynow payment that
 the plugin does not link to the order.
 
+Notifications with a missing or invalid `Signature` header or an invalid body get HTTP 400 and are not stored.
+Notifications that match no payment get HTTP 404. When the Paynow API cannot be reached or the payment method has no
+credentials, the endpoint answers with HTTP 5xx, and a later notification completes the payment. This works only with a
+synchronous payment request transport (`sync://`): with an asynchronous transport the endpoint answers before the
+notification is handled.
+
 ## Requirements
 
 - PHP 8.2 or newer
