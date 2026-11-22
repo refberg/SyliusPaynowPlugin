@@ -7,6 +7,7 @@ namespace Tests\Refberg\SyliusPaynowPlugin\Integration;
 use DateTime;
 use Doctrine\Common\DataFixtures\Purger\ORMPurger;
 use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\Persistence\ObjectRepository;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentDetails;
 use Refberg\SyliusPaynowPlugin\PaynowGateway;
 use Sylius\Bundle\PayumBundle\Model\GatewayConfig;
@@ -18,12 +19,15 @@ use Sylius\Component\Core\Model\PaymentMethodInterface;
 use Sylius\Component\Currency\Model\CurrencyInterface;
 use Sylius\Component\Locale\Model\LocaleInterface;
 use Sylius\Component\Payment\Model\GatewayConfigInterface;
+use Sylius\Component\Payment\Model\PaymentRequestInterface;
 use Sylius\Resource\Factory\FactoryInterface;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 use Symfony\Component\HttpFoundation\Response;
 use Tests\Refberg\SyliusPaynowPlugin\Support\FakePaynow;
+use function parse_url;
 use function strtolower;
+use const PHP_URL_PATH;
 
 abstract class IntegrationTestCase extends WebTestCase
 {
@@ -168,6 +172,18 @@ abstract class IntegrationTestCase extends WebTestCase
         return (string) $response->headers->get('Location');
     }
 
+    /**
+     * Opens the shop return URL (continueUrl) of the Paynow payment.
+     */
+    protected function returnFromPaynow(string $paymentId): Response
+    {
+        $continueUrl = $this->paynow->payment($paymentId)['request']['continueUrl'] ?? null;
+        self::assertIsString($continueUrl);
+        $this->client->request('GET', (string) parse_url($continueUrl, PHP_URL_PATH));
+
+        return $this->client->getResponse();
+    }
+
     protected function reloadPayment(PaymentInterface $payment): PaymentInterface
     {
         $this->em()->clear();
@@ -180,6 +196,20 @@ abstract class IntegrationTestCase extends WebTestCase
     protected function details(PaymentInterface $payment): PaymentDetails
     {
         return PaymentDetails::of($this->reloadPayment($payment));
+    }
+
+    /**
+     * @return list<PaymentRequestInterface>
+     */
+    protected function paymentRequests(string $action): array
+    {
+        $this->em()->clear();
+        $repository = self::service(ObjectRepository::class, 'sylius.repository.payment_request');
+
+        /** @var list<PaymentRequestInterface> $requests */
+        $requests = $repository->findBy(['action' => $action]);
+
+        return $requests;
     }
 
     /**

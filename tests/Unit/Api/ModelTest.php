@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Refberg\SyliusPaynowPlugin\Unit\Api;
 
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Refberg\SyliusPaynowPlugin\Api\Exception\PaynowApiException;
 use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
@@ -18,6 +19,23 @@ final class ModelTest extends TestCase
             ['NEW', 'PENDING', 'CONFIRMED', 'REJECTED', 'ERROR', 'EXPIRED', 'ABANDONED', 'CANCELLED', 'WAITING_FOR_CONFIRMATION'],
             array_values((new ReflectionClass(PaymentStatus::class))->getConstants()),
         );
+    }
+
+    #[TestWith(['NEW', false, false])]
+    #[TestWith(['PENDING', false, false])]
+    #[TestWith(['WAITING_FOR_CONFIRMATION', false, false])]
+    #[TestWith(['CONFIRMED', false, true])]
+    #[TestWith(['REJECTED', true, false])]
+    #[TestWith(['ERROR', true, false])]
+    #[TestWith(['EXPIRED', true, true])]
+    #[TestWith(['ABANDONED', true, true])]
+    #[TestWith(['CANCELLED', true, true])]
+    #[TestWith(['UNKNOWN', false, false])]
+    #[TestWith([null, false, false])]
+    public function test_failed_and_closed_payment_statuses(?string $status, bool $failed, bool $closed): void
+    {
+        self::assertSame($failed, PaymentStatus::isFailed($status));
+        self::assertSame($closed, PaymentStatus::isClosed($status));
     }
 
     public function test_api_exception_classification(): void

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Refberg\SyliusPaynowPlugin\Unit\CommandHandler;
 
+use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Refberg\SyliusPaynowPlugin\Api\PaynowClient;
@@ -148,6 +149,19 @@ final class CapturePaymentRequestHandlerTest extends TestCase
         self::assertSame(['error' => 'Payment method "PAYNOW" is missing the Paynow "api_key" setting.'], $this->paymentRequest->getResponseData());
     }
 
+    public function test_payment_that_cannot_be_described_for_paynow_fails_the_request_without_calling_paynow(): void
+    {
+        $bodyFactory = self::createStub(PaymentRequestBodyFactoryInterface::class);
+        $bodyFactory->method('create')->willThrowException(new InvalidArgumentException('Payment has no order.'));
+
+        $this->handle(bodyFactory: $bodyFactory);
+
+        self::assertSame([], $this->paynow->requests());
+        self::assertSame(PaymentRequestInterface::STATE_FAILED, $this->paymentRequest->getState());
+        self::assertSame(['error' => 'Payment has no order.'], $this->paymentRequest->getResponseData());
+        self::assertNull(PaymentDetails::of($this->payment)->getCurrentPaymentId());
+    }
+
     /**
      * @param array<string, string> $response
      */
@@ -181,16 +195,18 @@ final class CapturePaymentRequestHandlerTest extends TestCase
         self::assertSame('PENDING', PaymentDetails::of($this->payment)->getStatus('P-1'));
     }
 
-    private function handle(?HttpClientInterface $httpClient = null, ?PaymentLockerInterface $paymentLocker = null): void
+    private function handle(?HttpClientInterface $httpClient = null, ?PaymentLockerInterface $paymentLocker = null, ?PaymentRequestBodyFactoryInterface $bodyFactory = null): void
     {
         $paymentRequestProvider = self::createStub(PaymentRequestProviderInterface::class);
         $paymentRequestProvider->method('provide')->willReturn($this->paymentRequest);
 
-        $bodyFactory = self::createStub(PaymentRequestBodyFactoryInterface::class);
-        $bodyFactory->method('create')->willReturnCallback(static fn (PaymentRequestInterface $request, PaymentInterface $payment, string $externalId): array => [
-            'amount' => 1500, 'currency' => 'PLN', 'externalId' => $externalId, 'description' => 'Order',
-            'buyer' => ['email' => 'buyer@example.com'], 'continueUrl' => 'https://shop.example/after-pay',
-        ]);
+        if (!$bodyFactory instanceof PaymentRequestBodyFactoryInterface) {
+            $bodyFactory = self::createStub(PaymentRequestBodyFactoryInterface::class);
+            $bodyFactory->method('create')->willReturnCallback(static fn (PaymentRequestInterface $request, PaymentInterface $payment, string $externalId): array => [
+                'amount' => 1500, 'currency' => 'PLN', 'externalId' => $externalId, 'description' => 'Order',
+                'buyer' => ['email' => 'buyer@example.com'], 'continueUrl' => 'https://shop.example/after-pay',
+            ]);
+        }
 
         $handler = new CapturePaymentRequestHandler(
             $paymentRequestProvider,

@@ -36,7 +36,7 @@ final readonly class ExternalIdGenerator implements ExternalIdGeneratorInterface
         if (!is_scalar($paymentId) || '' === (string) $paymentId || null === $hash) {
             throw new InvalidArgumentException('Payment and payment request must be persisted before creating a Paynow payment.');
         }
-        if (!is_int($paymentId) && (!is_string($paymentId) || 1 !== preg_match('/^\d{1,18}$/D', $paymentId))) {
+        if (is_int($paymentId) ? ($paymentId <= 0 || $paymentId >= 10 ** 18) : (!is_string($paymentId) || 1 !== preg_match('/^\d{1,18}$/D', $paymentId))) {
             throw new InvalidArgumentException('Paynow payments need a numeric payment ID.');
         }
 

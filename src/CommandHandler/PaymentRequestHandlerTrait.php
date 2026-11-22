@@ -5,10 +5,15 @@ declare(strict_types=1);
 namespace Refberg\SyliusPaynowPlugin\CommandHandler;
 
 use LogicException;
+use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
+use Refberg\SyliusPaynowPlugin\Payment\PaymentDetails;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
 use Sylius\Component\Payment\PaymentRequestTransitions;
+use Sylius\Component\Payment\Repository\PaymentRequestRepositoryInterface;
+use function in_array;
+use function is_string;
 
 /**
  * @internal
@@ -17,6 +22,15 @@ use Sylius\Component\Payment\PaymentRequestTransitions;
  */
 trait PaymentRequestHandlerTrait
 {
+    /**
+     * @param array<string, mixed> $responseData
+     */
+    private function completeRequest(PaymentRequestInterface $paymentRequest, array $responseData): void
+    {
+        $paymentRequest->setResponseData($responseData);
+        $this->transitionRequest($paymentRequest, PaymentRequestTransitions::TRANSITION_COMPLETE);
+    }
+
     private function failRequest(PaymentRequestInterface $paymentRequest, string $reason): void
     {
         $paymentRequest->setResponseData(['error' => $reason]);
@@ -27,6 +41,38 @@ trait PaymentRequestHandlerTrait
     {
         if ($this->stateMachine->can($paymentRequest, PaymentRequestTransitions::GRAPH, $transition)) {
             $this->stateMachine->apply($paymentRequest, PaymentRequestTransitions::GRAPH, $transition);
+        }
+    }
+
+    /**
+     * Sylius reuses a capture request that is not final, so a closed Paynow payment would send the customer back to its paywall.
+     *
+     * @param PaymentRequestRepositoryInterface<PaymentRequestInterface>|null $paymentRequestRepository
+     * @param string|null $paymentId null checks the capture requests of every Paynow payment
+     */
+    private function closeCaptureRequests(?PaymentRequestRepositoryInterface $paymentRequestRepository, PaymentInterface $payment, ?string $paymentId = null): void
+    {
+        if (!$paymentRequestRepository instanceof PaymentRequestRepositoryInterface) {
+            return;
+        }
+
+        $details = PaymentDetails::of($payment);
+        foreach ($paymentRequestRepository->findByPaymentIdAndStates($payment->getId(), [PaymentRequestInterface::STATE_PROCESSING]) as $captureRequest) {
+            $capturePaymentId = $captureRequest->getResponseData()['payment_id'] ?? null;
+            if (
+                !is_string($capturePaymentId) ||
+                (null !== $paymentId && $paymentId !== $capturePaymentId) ||
+                !in_array($captureRequest->getAction(), [PaymentRequestInterface::ACTION_CAPTURE, PaymentRequestInterface::ACTION_AUTHORIZE], true)
+            ) {
+                continue;
+            }
+
+            $status = $details->getStatus($capturePaymentId);
+            if (PaymentStatus::STATUS_CONFIRMED === $status) {
+                $this->transitionRequest($captureRequest, PaymentRequestTransitions::TRANSITION_COMPLETE);
+            } elseif (PaymentStatus::isFailed($status)) {
+                $this->transitionRequest($captureRequest, PaymentRequestTransitions::TRANSITION_FAIL);
+            }
         }
     }
 

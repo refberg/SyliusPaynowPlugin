@@ -7,6 +7,7 @@ namespace Refberg\SyliusPaynowPlugin\Payment;
 use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
 use Refberg\SyliusPaynowPlugin\PaynowGateway;
 use Sylius\Component\Payment\Model\PaymentInterface;
+use function array_reverse;
 use function is_array;
 use function is_int;
 use function is_string;
@@ -109,6 +110,22 @@ final class PaymentDetails
 
         $payments[$paymentId]['status'] = $status;
         $this->data['payments'] = $payments;
+    }
+
+    /**
+     * @return list<string> IDs of Paynow payments that may still be paid, newest first
+     */
+    public function getOpenPaymentIds(): array
+    {
+        $open = [];
+        foreach ($this->payments() as $paymentId => $payment) {
+            $status = $payment['status'] ?? null;
+            if (!PaymentStatus::isClosed(is_string($status) ? $status : null)) {
+                $open[] = (string) $paymentId;
+            }
+        }
+
+        return array_reverse($open);
     }
 
     public function getCompletedPaymentId(): ?string

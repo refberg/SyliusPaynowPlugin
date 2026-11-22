@@ -25,11 +25,13 @@ final readonly class PaymentValidator implements PaymentValidatorInterface
             $errors[] = 'Paynow payment is not linked to this payment';
         }
 
-        if ($details->getAmount($status->paymentId) !== $payment->getAmount()) {
+        $amount = $details->getAmount($status->paymentId);
+        if (null === $amount || $amount !== $payment->getAmount()) {
             $errors[] = 'amount does not match';
         }
 
-        if ($details->getCurrency($status->paymentId) !== $payment->getCurrencyCode()) {
+        $currency = $details->getCurrency($status->paymentId);
+        if (null === $currency || $currency !== $payment->getCurrencyCode()) {
             $errors[] = 'currency does not match';
         }
 

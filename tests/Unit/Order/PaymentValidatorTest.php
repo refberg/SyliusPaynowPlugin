@@ -8,6 +8,7 @@ use PHPUnit\Framework\TestCase;
 use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
 use Refberg\SyliusPaynowPlugin\Order\PaymentValidator;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentDetails;
+use Refberg\SyliusPaynowPlugin\PaynowGateway;
 use Sylius\Component\Core\Model\Payment;
 
 final class PaymentValidatorTest extends TestCase
@@ -40,6 +41,14 @@ final class PaymentValidatorTest extends TestCase
         $payment->setCurrencyCode('EUR');
 
         self::assertSame(['currency does not match'], (new PaymentValidator())->validate(self::confirmed('P-1'), $payment));
+    }
+
+    public function test_payment_without_saved_amount_or_currency_never_matches(): void
+    {
+        $payment = new Payment();
+        $payment->setDetails([PaynowGateway::DETAILS_KEY => ['payments' => ['P-1' => ['external_id' => 'order-1-3f2504e04f89', 'status' => 'NEW']]]]);
+
+        self::assertSame(['amount does not match', 'currency does not match'], (new PaymentValidator())->validate(self::confirmed('P-1'), $payment));
     }
 
     public function test_external_id_must_match_the_notified_one(): void

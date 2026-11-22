@@ -11,4 +11,6 @@
   `refberg_paynow.http_timeout` parameter (15 seconds by default) and go through the `refberg_paynow.http_client`
   service (an alias of `http_client`).
 - Paying in the shop creates a Paynow payment and redirects the customer to the Paynow paywall.
-  Payment confirmation is not handled yet: the order is not marked as paid.
+- When the customer comes back from Paynow, the payment status is read from the Paynow API: a confirmed payment
+  marks the order as paid, and a rejected, expired, abandoned or cancelled one lets the customer pay again.
+  Coming back without paying changes nothing. Paynow notifications are not handled yet.

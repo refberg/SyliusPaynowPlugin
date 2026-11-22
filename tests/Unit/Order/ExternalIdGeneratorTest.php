@@ -85,7 +85,10 @@ final class ExternalIdGeneratorTest extends TestCase
     #[TestWith(['1234567890123456789'])]
     #[TestWith([4.2])]
     #[TestWith([true])]
-    public function test_payment_id_other_than_an_integer_or_up_to_18_digits_is_rejected(string|float|bool $id): void
+    #[TestWith([0])]
+    #[TestWith([-42])]
+    #[TestWith([1000000000000000000])]
+    public function test_payment_id_other_than_a_positive_integer_of_up_to_18_digits_is_rejected(int|string|float|bool $id): void
     {
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('Paynow payments need a numeric payment ID.');

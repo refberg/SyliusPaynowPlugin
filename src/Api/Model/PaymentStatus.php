@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Refberg\SyliusPaynowPlugin\Api\Model;
 
+use function in_array;
+
 /**
  * The status stays a string: Paynow may add statuses, and an unknown one must not break reading the payment.
  */
@@ -31,5 +33,18 @@ final readonly class PaymentStatus
         public string $paymentId,
         public string $status,
     ) {
+    }
+
+    public static function isFailed(?string $status): bool
+    {
+        return in_array($status, [self::STATUS_REJECTED, self::STATUS_ERROR, self::STATUS_EXPIRED, self::STATUS_ABANDONED, self::STATUS_CANCELLED], true);
+    }
+
+    /**
+     * No further payment is expected for a Paynow payment in this status.
+     */
+    public static function isClosed(?string $status): bool
+    {
+        return in_array($status, [self::STATUS_CONFIRMED, self::STATUS_EXPIRED, self::STATUS_ABANDONED, self::STATUS_CANCELLED], true);
     }
 }
