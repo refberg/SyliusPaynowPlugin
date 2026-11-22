@@ -40,6 +40,8 @@ final readonly class PaynowClient implements PaynowClientInterface
 {
     private const PAYMENT_ID_PATTERN = '/^[A-Za-z0-9-]{1,64}$/';
 
+    private const ERROR_TYPE_PATTERN = '/^[A-Z0-9_]{1,64}$/D';
+
     private const IDEMPOTENCY_KEY_MAX_LENGTH = 45;
 
     public function __construct(
@@ -56,9 +58,11 @@ final readonly class PaynowClient implements PaynowClientInterface
             throw new PaynowApiException('Paynow idempotency key must have 1 to 45 characters.', 0);
         }
 
+        $amount = $payment['amount'] ?? null;
         $externalId = $payment['externalId'] ?? null;
         $buyer = $payment['buyer'] ?? null;
-        if (!is_int($payment['amount'] ?? null) || !is_string($externalId) || !is_array($buyer) || !is_string($buyer['email'] ?? null)) {
+        $email = is_array($buyer) ? ($buyer['email'] ?? null) : null;
+        if (!is_int($amount) || $amount <= 0 || !is_string($externalId) || '' === $externalId || !is_string($email) || '' === $email) {
             throw new PaynowApiException('Paynow payment needs amount, externalId and buyer.email.', 0);
         }
 
@@ -167,6 +171,9 @@ final readonly class PaynowClient implements PaynowClientInterface
         $errors = $data['errors'] ?? null;
         $first = is_array($errors) ? ($errors[0] ?? null) : null;
         $errorType = is_array($first) ? Json::string($first, 'errorType') : null;
+        if (null !== $errorType && 1 !== preg_match(self::ERROR_TYPE_PATTERN, $errorType)) {
+            $errorType = null;
+        }
 
         $this->logger->error($message . '.', ['http_status' => $statusCode, 'paynow_error' => $errorType] + $context);
 
@@ -187,7 +194,7 @@ final readonly class PaynowClient implements PaynowClientInterface
      */
     private static function isHttpsUrl(mixed $url): bool
     {
-        if (!is_string($url)) {
+        if (!is_string($url) || 1 === preg_match('/[\x00-\x20\x7F]/', $url)) {
             return false;
         }
 

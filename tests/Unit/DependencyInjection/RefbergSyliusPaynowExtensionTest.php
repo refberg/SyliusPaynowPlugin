@@ -10,7 +10,12 @@ use Refberg\SyliusPaynowPlugin\Api\PaynowClientInterface;
 use Refberg\SyliusPaynowPlugin\Config\CredentialsResolverInterface;
 use Refberg\SyliusPaynowPlugin\DependencyInjection\RefbergSyliusPaynowExtension;
 use Refberg\SyliusPaynowPlugin\Form\Type\PaynowGatewayConfigurationType;
+use Refberg\SyliusPaynowPlugin\Order\ExternalIdGenerator;
+use Refberg\SyliusPaynowPlugin\Order\ExternalIdGeneratorInterface;
+use Refberg\SyliusPaynowPlugin\Order\PaymentRequestBodyFactory;
+use Refberg\SyliusPaynowPlugin\Order\PaymentRequestBodyFactoryInterface;
 use Refberg\SyliusPaynowPlugin\Signature\SignatureVerifierInterface;
+use Sylius\Bundle\ShopBundle\SyliusShopBundle;
 use Sylius\TwigHooks\DependencyInjection\SyliusTwigHooksExtension;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Reference;
@@ -19,11 +24,11 @@ final class RefbergSyliusPaynowExtensionTest extends TestCase
 {
     public function test_every_injected_service_is_registered_under_its_interface(): void
     {
-        $container = new ContainerBuilder();
+        $container = self::container();
 
         (new RefbergSyliusPaynowExtension())->load([], $container);
 
-        foreach ([CredentialsResolverInterface::class, SignatureVerifierInterface::class, PaynowClientInterface::class] as $id) {
+        foreach ([CredentialsResolverInterface::class, SignatureVerifierInterface::class, PaynowClientInterface::class, ExternalIdGeneratorInterface::class, PaymentRequestBodyFactoryInterface::class] as $id) {
             self::assertTrue($container->hasDefinition($id), $id);
             self::assertFalse($container->getDefinition($id)->isPublic(), $id);
         }
@@ -31,7 +36,7 @@ final class RefbergSyliusPaynowExtensionTest extends TestCase
 
     public function test_paynow_client_uses_the_overridable_http_client_timeout_and_logger_channel(): void
     {
-        $container = new ContainerBuilder();
+        $container = self::container();
 
         (new RefbergSyliusPaynowExtension())->load([], $container);
 
@@ -46,9 +51,33 @@ final class RefbergSyliusPaynowExtensionTest extends TestCase
         self::assertSame([['channel' => 'paynow']], $definition->getTag('monolog.logger'));
     }
 
+    public function test_without_the_shop_the_payment_request_body_factory_has_no_after_pay_url_provider(): void
+    {
+        $container = self::container();
+
+        (new RefbergSyliusPaynowExtension())->load([], $container);
+
+        self::assertSame(ExternalIdGenerator::class, $container->getDefinition(ExternalIdGeneratorInterface::class)->getClass());
+        $definition = $container->getDefinition(PaymentRequestBodyFactoryInterface::class);
+        self::assertSame(PaymentRequestBodyFactory::class, $definition->getClass());
+        self::assertNull($definition->getArgument(0));
+    }
+
+    public function test_with_the_shop_the_payment_request_body_factory_uses_the_after_pay_url_provider(): void
+    {
+        $container = self::container(['SyliusShopBundle' => SyliusShopBundle::class]);
+
+        (new RefbergSyliusPaynowExtension())->load([], $container);
+
+        self::assertEquals(
+            new Reference('sylius_shop.provider.order_pay.after_pay_url'),
+            $container->getDefinition(PaymentRequestBodyFactoryInterface::class)->getArgument(0),
+        );
+    }
+
     public function test_gateway_configuration_type_is_registered_for_the_paynow_gateway(): void
     {
-        $container = new ContainerBuilder();
+        $container = self::container();
 
         (new RefbergSyliusPaynowExtension())->load([], $container);
 
@@ -84,5 +113,16 @@ final class RefbergSyliusPaynowExtensionTest extends TestCase
         (new RefbergSyliusPaynowExtension())->prepend($container);
 
         self::assertSame([], $container->getExtensionConfig('sylius_twig_hooks'));
+    }
+
+    /**
+     * @param array<string, class-string> $bundles
+     */
+    private static function container(array $bundles = []): ContainerBuilder
+    {
+        $container = new ContainerBuilder();
+        $container->setParameter('kernel.bundles', $bundles);
+
+        return $container;
     }
 }

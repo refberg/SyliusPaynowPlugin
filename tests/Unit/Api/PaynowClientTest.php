@@ -92,9 +92,13 @@ final class PaynowClientTest extends TestCase
         yield 'empty idempotency key' => [self::payment(), ''];
         yield 'idempotency key of 46 characters' => [self::payment(), str_repeat('a', 46)];
         yield 'amount as string' => [['amount' => '1500'] + self::payment(), self::IDEMPOTENCY_KEY];
+        yield 'zero amount' => [['amount' => 0] + self::payment(), self::IDEMPOTENCY_KEY];
+        yield 'negative amount' => [['amount' => -1] + self::payment(), self::IDEMPOTENCY_KEY];
         yield 'missing external ID' => [['externalId' => null] + self::payment(), self::IDEMPOTENCY_KEY];
+        yield 'empty external ID' => [['externalId' => ''] + self::payment(), self::IDEMPOTENCY_KEY];
         yield 'buyer not an object' => [['buyer' => 'buyer@example.com'] + self::payment(), self::IDEMPOTENCY_KEY];
         yield 'missing buyer email' => [['buyer' => []] + self::payment(), self::IDEMPOTENCY_KEY];
+        yield 'empty buyer email' => [['buyer' => ['email' => '']] + self::payment(), self::IDEMPOTENCY_KEY];
         yield 'not encodable' => [['description' => "\xB1\x31"] + self::payment(), self::IDEMPOTENCY_KEY];
     }
 
@@ -133,6 +137,9 @@ final class PaynowClientTest extends TestCase
         yield 'javascript redirect' => [['paymentId' => 'P-1', 'status' => 'NEW', 'redirectUrl' => 'javascript:alert(1)'], 'no valid redirect URL'];
         yield 'redirect without host' => [['paymentId' => 'P-1', 'status' => 'NEW', 'redirectUrl' => 'https:///P-1'], 'no valid redirect URL'];
         yield 'redirect not a string' => [['paymentId' => 'P-1', 'status' => 'NEW', 'redirectUrl' => ['https://paywall.paynow.pl']], 'no valid redirect URL'];
+        yield 'redirect with a space' => [['paymentId' => 'P-1', 'status' => 'NEW', 'redirectUrl' => 'https://paywall.paynow.pl/P-1 x'], 'no valid redirect URL'];
+        yield 'redirect with a new line' => [['paymentId' => 'P-1', 'status' => 'NEW', 'redirectUrl' => "https://paywall.paynow.pl/P-1\n"], 'no valid redirect URL'];
+        yield 'redirect with a delete character' => [['paymentId' => 'P-1', 'status' => 'NEW', 'redirectUrl' => "https://paywall.paynow.pl/P-1\x7f"], 'no valid redirect URL'];
     }
 
     /**
@@ -295,6 +302,45 @@ final class PaynowClientTest extends TestCase
             'path' => '/v3/payments',
         ], $this->logger->records[0]['context']);
         self::assertStringNotContainsString('is required', (string) json_encode($this->logger->records));
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function unexpectedErrorTypes(): iterable
+    {
+        yield 'lower case' => ['validation_error'];
+        yield 'new line' => ["VALIDATION_ERROR\n"];
+        yield '65 characters' => [str_repeat('A', 65)];
+    }
+
+    #[DataProvider('unexpectedErrorTypes')]
+    public function test_unexpected_error_type_is_neither_kept_nor_logged(string $errorType): void
+    {
+        $client = new PaynowClient(new MockHttpClient(new MockResponse((string) json_encode(['errors' => [['errorType' => $errorType]]]), ['http_code' => 400])), new SignatureVerifier(), $this->logger);
+
+        try {
+            $client->getPaymentStatus(self::credentials(), 'NOLV-8F9-08K-WGD');
+            self::fail('Expected an exception.');
+        } catch (PaynowApiException $exception) {
+            self::assertNull($exception->getErrorType());
+            self::assertSame('Reading Paynow payment status failed (HTTP 400).', $exception->getMessage());
+        }
+
+        self::assertNull($this->logger->records[0]['context']['paynow_error']);
+    }
+
+    public function test_error_type_of_64_characters_is_kept(): void
+    {
+        $errorType = str_repeat('A', 63) . '1';
+        $client = new PaynowClient(new MockHttpClient(new MockResponse((string) json_encode(['errors' => [['errorType' => $errorType]]]), ['http_code' => 400])), new SignatureVerifier());
+
+        try {
+            $client->getPaymentStatus(self::credentials(), 'NOLV-8F9-08K-WGD');
+            self::fail('Expected an exception.');
+        } catch (PaynowApiException $exception) {
+            self::assertSame($errorType, $exception->getErrorType());
+        }
     }
 
     public function test_server_errors_and_throttling_are_transient(): void

@@ -10,10 +10,13 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Extension\Extension;
 use Symfony\Component\DependencyInjection\Extension\PrependExtensionInterface;
 use Symfony\Component\DependencyInjection\Loader\PhpFileLoader;
+use function array_key_exists;
 use function sprintf;
 
 final class RefbergSyliusPaynowExtension extends Extension implements PrependExtensionInterface
 {
+    public const SHOP_BUNDLE = 'SyliusShopBundle';
+
     public const TWIG_HOOKS_EXTENSION = 'sylius_twig_hooks';
 
     public const GATEWAY_CONFIGURATION_TEMPLATE = '@RefbergSyliusPaynowPlugin/admin/payment_method/gateway_configuration.html.twig';
@@ -22,6 +25,12 @@ final class RefbergSyliusPaynowExtension extends Extension implements PrependExt
     {
         $loader = new PhpFileLoader($container, new FileLocator(__DIR__ . '/../../config'));
         $loader->load('services.php');
+
+        /** @var array<string, class-string> $bundles */
+        $bundles = $container->getParameter('kernel.bundles');
+        if (array_key_exists(self::SHOP_BUNDLE, $bundles)) {
+            $loader->load('services/integrations/sylius_shop.php');
+        }
     }
 
     public function prepend(ContainerBuilder $container): void

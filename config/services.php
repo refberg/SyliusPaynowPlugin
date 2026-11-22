@@ -9,6 +9,10 @@ use Refberg\SyliusPaynowPlugin\Api\PaynowClientInterface;
 use Refberg\SyliusPaynowPlugin\Config\CredentialsResolver;
 use Refberg\SyliusPaynowPlugin\Config\CredentialsResolverInterface;
 use Refberg\SyliusPaynowPlugin\Form\Type\PaynowGatewayConfigurationType;
+use Refberg\SyliusPaynowPlugin\Order\ExternalIdGenerator;
+use Refberg\SyliusPaynowPlugin\Order\ExternalIdGeneratorInterface;
+use Refberg\SyliusPaynowPlugin\Order\PaymentRequestBodyFactory;
+use Refberg\SyliusPaynowPlugin\Order\PaymentRequestBodyFactoryInterface;
 use Refberg\SyliusPaynowPlugin\PaynowGateway;
 use Refberg\SyliusPaynowPlugin\Signature\SignatureVerifier;
 use Refberg\SyliusPaynowPlugin\Signature\SignatureVerifierInterface;
@@ -34,6 +38,11 @@ return static function (ContainerConfigurator $container): void {
             param('refberg_paynow.http_timeout'),
         ])
         ->tag('monolog.logger', ['channel' => 'paynow']);
+
+    // Payments
+    $services->set(ExternalIdGeneratorInterface::class, ExternalIdGenerator::class);
+    $services->set(PaymentRequestBodyFactoryInterface::class, PaymentRequestBodyFactory::class)
+        ->args([null]);
 
     // Admin: gateway configuration form
     $services->set(PaynowGatewayConfigurationType::class)
