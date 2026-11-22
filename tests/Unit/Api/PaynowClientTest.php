@@ -1,0 +1,382 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Refberg\SyliusPaynowPlugin\Unit\Api;
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+use Refberg\SyliusPaynowPlugin\Api\Exception\PaynowApiException;
+use Refberg\SyliusPaynowPlugin\Api\Exception\PaynowTransportException;
+use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
+use Refberg\SyliusPaynowPlugin\Api\PaynowClient;
+use Refberg\SyliusPaynowPlugin\Config\Environment;
+use Refberg\SyliusPaynowPlugin\Config\PaynowCredentials;
+use Refberg\SyliusPaynowPlugin\Signature\SignatureVerifier;
+use Symfony\Component\HttpClient\Exception\TransportException;
+use Symfony\Component\HttpClient\MockHttpClient;
+use Symfony\Component\HttpClient\Response\MockResponse;
+use Tests\Refberg\SyliusPaynowPlugin\Support\FakePaynow;
+use Tests\Refberg\SyliusPaynowPlugin\Support\MemoryLogger;
+use function json_encode;
+use function str_repeat;
+
+final class PaynowClientTest extends TestCase
+{
+    private const IDEMPOTENCY_KEY = 'order-1-abcdef012345';
+
+    private FakePaynow $paynow;
+
+    private MemoryLogger $logger;
+
+    protected function setUp(): void
+    {
+        $this->paynow = new FakePaynow();
+        $this->logger = new MemoryLogger();
+    }
+
+    public function test_create_payment_sends_the_signed_body_and_returns_the_payment(): void
+    {
+        $created = $this->client()->createPayment(self::credentials(), self::payment(), self::IDEMPOTENCY_KEY);
+
+        self::assertSame($this->paynow->paymentIds(), [$created->paymentId]);
+        self::assertSame(PaymentStatus::STATUS_NEW, $created->status);
+        self::assertSame('https://paywall.sandbox.paynow.pl/' . $created->paymentId . '?token=fake', $created->redirectUrl);
+
+        $request = $this->paynow->requests('POST')[0];
+        self::assertSame('/v3/payments', $request['path']);
+        self::assertSame(
+            '{"amount":1500,"currency":"PLN","externalId":"order-1/2","description":"Zam\u00f3wienie 1","buyer":{"email":"buyer@example.com"},"continueUrl":"https://shop.example/return"}',
+            $request['body'],
+        );
+        self::assertSame(FakePaynow::API_KEY, $request['headers']['api-key']);
+        self::assertSame(self::IDEMPOTENCY_KEY, $request['headers']['idempotency-key']);
+        self::assertSame(FakePaynow::sign(self::IDEMPOTENCY_KEY, $request['body']), $request['headers']['signature']);
+        self::assertSame('application/json', $request['headers']['accept']);
+        self::assertSame('application/json', $request['headers']['content-type']);
+        self::assertSame(['payment_id' => $created->paymentId, 'external_id' => 'order-1/2'], $this->logger->records[0]['context']);
+    }
+
+    public function test_repeating_the_request_with_the_same_idempotency_key_creates_one_payment(): void
+    {
+        $client = $this->client();
+
+        $first = $client->createPayment(self::credentials(), self::payment(), self::IDEMPOTENCY_KEY);
+        $second = $client->createPayment(self::credentials(), self::payment(), self::IDEMPOTENCY_KEY);
+
+        self::assertSame($first->paymentId, $second->paymentId);
+        self::assertCount(1, $this->paynow->paymentIds());
+        self::assertSame(self::IDEMPOTENCY_KEY, $this->paynow->payment($first->paymentId)['idempotencyKey']);
+    }
+
+    public function test_production_uses_the_production_host_and_the_configured_timeout(): void
+    {
+        $calls = [];
+        $client = new PaynowClient(new MockHttpClient(static function (string $method, string $url, array $options) use (&$calls): MockResponse {
+            $calls[] = [$method, $url, $options['timeout'] ?? null, $options['max_redirects'] ?? null];
+
+            return new MockResponse((string) json_encode(['paymentId' => 'P-1', 'status' => 'NEW']), ['http_code' => 201]);
+        }), new SignatureVerifier(), timeout: 7.5);
+
+        $created = $client->createPayment(self::credentials(Environment::Production), self::payment(), self::IDEMPOTENCY_KEY);
+
+        self::assertSame([['POST', 'https://api.paynow.pl/v3/payments', 7.5, 0]], $calls);
+        self::assertNull($created->redirectUrl);
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>, string}>
+     */
+    public static function invalidCreateRequests(): iterable
+    {
+        yield 'empty idempotency key' => [self::payment(), ''];
+        yield 'idempotency key of 46 characters' => [self::payment(), str_repeat('a', 46)];
+        yield 'amount as string' => [['amount' => '1500'] + self::payment(), self::IDEMPOTENCY_KEY];
+        yield 'missing external ID' => [['externalId' => null] + self::payment(), self::IDEMPOTENCY_KEY];
+        yield 'buyer not an object' => [['buyer' => 'buyer@example.com'] + self::payment(), self::IDEMPOTENCY_KEY];
+        yield 'missing buyer email' => [['buyer' => []] + self::payment(), self::IDEMPOTENCY_KEY];
+        yield 'not encodable' => [['description' => "\xB1\x31"] + self::payment(), self::IDEMPOTENCY_KEY];
+    }
+
+    /**
+     * @param array<string, mixed> $payment
+     */
+    #[DataProvider('invalidCreateRequests')]
+    public function test_invalid_payment_is_rejected_without_calling_paynow(array $payment, string $idempotencyKey): void
+    {
+        try {
+            $this->client()->createPayment(self::credentials(), $payment, $idempotencyKey);
+            self::fail('Expected an exception.');
+        } catch (PaynowApiException $exception) {
+            self::assertSame(0, $exception->getHttpStatusCode());
+        }
+
+        self::assertSame([], $this->paynow->requests());
+    }
+
+    public function test_idempotency_key_of_45_characters_is_accepted(): void
+    {
+        $this->client()->createPayment(self::credentials(), self::payment(), str_repeat('a', 45));
+
+        self::assertCount(1, $this->paynow->paymentIds());
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>, string}>
+     */
+    public static function invalidCreateResponses(): iterable
+    {
+        yield 'no payment ID' => [['status' => 'NEW'], 'no valid paymentId or status'];
+        yield 'payment ID with a path' => [['paymentId' => '../x', 'status' => 'NEW'], 'no valid paymentId or status'];
+        yield 'no status' => [['paymentId' => 'P-1'], 'no valid paymentId or status'];
+        yield 'plain HTTP redirect' => [['paymentId' => 'P-1', 'status' => 'NEW', 'redirectUrl' => 'http://paywall.paynow.pl/P-1'], 'no valid redirect URL'];
+        yield 'javascript redirect' => [['paymentId' => 'P-1', 'status' => 'NEW', 'redirectUrl' => 'javascript:alert(1)'], 'no valid redirect URL'];
+        yield 'redirect without host' => [['paymentId' => 'P-1', 'status' => 'NEW', 'redirectUrl' => 'https:///P-1'], 'no valid redirect URL'];
+        yield 'redirect not a string' => [['paymentId' => 'P-1', 'status' => 'NEW', 'redirectUrl' => ['https://paywall.paynow.pl']], 'no valid redirect URL'];
+    }
+
+    /**
+     * @param array<string, mixed> $response
+     */
+    #[DataProvider('invalidCreateResponses')]
+    public function test_create_payment_rejects_an_invalid_response(array $response, string $message): void
+    {
+        $client = new PaynowClient(new MockHttpClient(new MockResponse((string) json_encode($response), ['http_code' => 201])), new SignatureVerifier());
+
+        try {
+            $client->createPayment(self::credentials(), self::payment(), self::IDEMPOTENCY_KEY);
+            self::fail('Expected an exception.');
+        } catch (PaynowApiException $exception) {
+            self::assertStringContainsString($message, $exception->getMessage());
+            self::assertSame(201, $exception->getHttpStatusCode());
+        }
+    }
+
+    public function test_get_payment_status_reads_the_current_status(): void
+    {
+        $client = $this->client();
+        $paymentId = $client->createPayment(self::credentials(), self::payment(), self::IDEMPOTENCY_KEY)->paymentId;
+        $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_CONFIRMED);
+
+        $status = $client->getPaymentStatus(self::credentials(), $paymentId);
+        $client->getPaymentStatus(self::credentials(), $paymentId);
+
+        self::assertSame($paymentId, $status->paymentId);
+        self::assertSame(PaymentStatus::STATUS_CONFIRMED, $status->status);
+
+        [$first, $second] = $this->paynow->requests('GET');
+        self::assertSame('/v3/payments/' . $paymentId . '/status', $first['path']);
+        self::assertSame('', $first['body']);
+        self::assertArrayNotHasKey('content-type', $first['headers']);
+        self::assertMatchesRegularExpression('/^[0-9a-f]{32}$/', $first['headers']['idempotency-key']);
+        self::assertNotSame($first['headers']['idempotency-key'], $second['headers']['idempotency-key']);
+    }
+
+    public function test_unknown_payment_is_reported_as_not_found(): void
+    {
+        try {
+            $this->client()->getPaymentStatus(self::credentials(), 'NOLV-8F9-08K-WGD');
+            self::fail('Expected an exception.');
+        } catch (PaynowApiException $exception) {
+            self::assertTrue($exception->isNotFound());
+            self::assertSame('NOT_FOUND', $exception->getErrorType());
+            self::assertSame('Reading Paynow payment status failed (HTTP 404: NOT_FOUND).', $exception->getMessage());
+        }
+
+        self::assertSame([
+            'http_status' => 404,
+            'paynow_error' => 'NOT_FOUND',
+            'payment_id' => 'NOLV-8F9-08K-WGD',
+            'method' => 'GET',
+            'path' => '/v3/payments/NOLV-8F9-08K-WGD/status',
+        ], $this->logger->records[0]['context']);
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>}>
+     */
+    public static function incompleteStatusResponses(): iterable
+    {
+        yield 'another payment' => [['paymentId' => 'OTHER-1', 'status' => 'CONFIRMED']];
+        yield 'no status' => [['paymentId' => 'NOLV-8F9-08K-WGD']];
+    }
+
+    /**
+     * @param array<string, mixed> $response
+     */
+    #[DataProvider('incompleteStatusResponses')]
+    public function test_incomplete_status_response_is_rejected(array $response): void
+    {
+        $client = new PaynowClient(new MockHttpClient(new MockResponse((string) json_encode($response), ['http_code' => 200])), new SignatureVerifier());
+
+        $this->expectException(PaynowApiException::class);
+        $this->expectExceptionMessage('incomplete');
+
+        $client->getPaymentStatus(self::credentials(), 'NOLV-8F9-08K-WGD');
+    }
+
+    public function test_invalid_payment_id_is_rejected_without_calling_paynow(): void
+    {
+        foreach (['', '../x', 'NOLV-8F9/status', str_repeat('A', 65)] as $paymentId) {
+            try {
+                $this->client()->getPaymentStatus(self::credentials(), $paymentId);
+                self::fail('Expected an exception.');
+            } catch (PaynowApiException $exception) {
+                self::assertSame(0, $exception->getHttpStatusCode());
+            }
+        }
+
+        self::assertSame([], $this->paynow->requests());
+    }
+
+    public function test_credentials_that_cannot_be_signed_are_rejected_without_calling_paynow(): void
+    {
+        $this->expectException(PaynowApiException::class);
+        $this->expectExceptionMessage('cannot be signed');
+
+        try {
+            $this->client()->getPaymentStatus(new PaynowCredentials("\xB1", FakePaynow::SIGNATURE_KEY, Environment::Sandbox), 'NOLV-8F9-08K-WGD');
+        } finally {
+            self::assertSame([], $this->paynow->requests());
+        }
+    }
+
+    public function test_rejected_credentials_are_an_authentication_failure_without_secrets_in_the_message_or_log(): void
+    {
+        $credentials = new PaynowCredentials('wrong-api-key', FakePaynow::SIGNATURE_KEY, Environment::Sandbox);
+
+        try {
+            $this->client()->createPayment($credentials, self::payment(), self::IDEMPOTENCY_KEY);
+            self::fail('Expected an exception.');
+        } catch (PaynowApiException $exception) {
+            self::assertTrue($exception->isAuthenticationFailure());
+            self::assertSame('Creating Paynow payment failed (HTTP 401: UNAUTHORIZED).', $exception->getMessage());
+        }
+
+        $signature = $this->paynow->requests()[0]['headers']['signature'];
+        $logged = (string) json_encode($this->logger->records);
+        foreach (['wrong-api-key', FakePaynow::SIGNATURE_KEY, $signature, 'buyer@example.com'] as $secret) {
+            self::assertStringNotContainsString($secret, $exception->getMessage());
+            self::assertStringNotContainsString($secret, $logged);
+        }
+    }
+
+    public function test_wrong_signature_key_is_rejected_by_paynow(): void
+    {
+        $credentials = new PaynowCredentials(FakePaynow::API_KEY, 'wrong-signature-key', Environment::Sandbox);
+
+        $this->expectException(PaynowApiException::class);
+        $this->expectExceptionMessage('HTTP 401');
+
+        $this->client()->getPaymentStatus($credentials, 'NOLV-8F9-08K-WGD');
+    }
+
+    public function test_validation_error_keeps_the_error_type_but_not_the_paynow_message(): void
+    {
+        $payment = self::payment();
+        unset($payment['description']);
+
+        try {
+            $this->client()->createPayment(self::credentials(), $payment, self::IDEMPOTENCY_KEY);
+            self::fail('Expected an exception.');
+        } catch (PaynowApiException $exception) {
+            self::assertSame(400, $exception->getHttpStatusCode());
+            self::assertSame('VALIDATION_ERROR', $exception->getErrorType());
+            self::assertSame('Creating Paynow payment failed (HTTP 400: VALIDATION_ERROR).', $exception->getMessage());
+            self::assertStringNotContainsString('is required', $exception->getMessage());
+        }
+
+        self::assertSame('Creating Paynow payment failed.', $this->logger->records[0]['message']);
+        self::assertSame([
+            'http_status' => 400,
+            'paynow_error' => 'VALIDATION_ERROR',
+            'external_id' => 'order-1/2',
+            'method' => 'POST',
+            'path' => '/v3/payments',
+        ], $this->logger->records[0]['context']);
+        self::assertStringNotContainsString('is required', (string) json_encode($this->logger->records));
+    }
+
+    public function test_server_errors_and_throttling_are_transient(): void
+    {
+        foreach ([500, 503, 408, 429] as $status) {
+            $this->paynow->failNextRequest($status);
+
+            try {
+                $this->client()->getPaymentStatus(self::credentials(), 'NOLV-8F9-08K-WGD');
+                self::fail('Expected an exception.');
+            } catch (PaynowApiException $exception) {
+                self::assertTrue($exception->isTransient(), (string) $status);
+                self::assertSame('SYSTEM_TEMPORARILY_UNAVAILABLE', $exception->getErrorType());
+            }
+        }
+    }
+
+    public function test_error_without_error_type(): void
+    {
+        $client = new PaynowClient(new MockHttpClient(new MockResponse('<html>Bad gateway</html>', ['http_code' => 502])), new SignatureVerifier());
+
+        try {
+            $client->getPaymentStatus(self::credentials(), 'NOLV-8F9-08K-WGD');
+            self::fail('Expected an exception.');
+        } catch (PaynowApiException $exception) {
+            self::assertNull($exception->getErrorType());
+            self::assertSame('Reading Paynow payment status failed (HTTP 502).', $exception->getMessage());
+        }
+    }
+
+    public function test_network_failure_is_a_transport_exception(): void
+    {
+        $client = new PaynowClient(new MockHttpClient(static fn (): MockResponse => throw new TransportException('timeout')), new SignatureVerifier(), $this->logger);
+
+        try {
+            $client->getPaymentStatus(self::credentials(), 'NOLV-8F9-08K-WGD');
+            self::fail('Expected an exception.');
+        } catch (PaynowTransportException) {
+        }
+
+        self::assertSame(['method' => 'GET', 'path' => '/v3/payments/NOLV-8F9-08K-WGD/status'], $this->logger->records[0]['context']);
+    }
+
+    public function test_redirects_are_never_followed(): void
+    {
+        foreach ([300, 302] as $status) {
+            $client = new PaynowClient(new MockHttpClient(new MockResponse((string) json_encode(['paymentId' => 'NOLV-8F9-08K-WGD', 'status' => 'CONFIRMED']), [
+                'http_code' => $status,
+                'response_headers' => ['Location' => 'https://evil.example/'],
+            ])), new SignatureVerifier());
+
+            try {
+                $client->getPaymentStatus(self::credentials(), 'NOLV-8F9-08K-WGD');
+                self::fail('Expected an exception.');
+            } catch (PaynowApiException $exception) {
+                self::assertSame($status, $exception->getHttpStatusCode());
+            }
+        }
+    }
+
+    private function client(): PaynowClient
+    {
+        return new PaynowClient(new MockHttpClient($this->paynow, 'https://' . FakePaynow::HOST), new SignatureVerifier(), $this->logger);
+    }
+
+    private static function credentials(Environment $environment = Environment::Sandbox): PaynowCredentials
+    {
+        return new PaynowCredentials(FakePaynow::API_KEY, FakePaynow::SIGNATURE_KEY, $environment);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function payment(): array
+    {
+        return [
+            'amount' => 1500,
+            'currency' => 'PLN',
+            'externalId' => 'order-1/2',
+            'description' => 'Zamówienie 1',
+            'buyer' => ['email' => 'buyer@example.com'],
+            'continueUrl' => 'https://shop.example/return',
+        ];
+    }
+}

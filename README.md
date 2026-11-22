@@ -8,6 +8,17 @@ Paynow (mBank) payment gateway for Sylius 2, built on Sylius Payment Requests (n
 The API key and the signature key are stored encrypted and are never shown again after saving. Leave the fields empty
 to keep the stored values.
 
+Requests to Paynow use an idle timeout of 15 seconds, set by the `refberg_paynow.http_timeout` parameter.
+To change it, set the parameter in the application configuration:
+
+```yaml
+parameters:
+    refberg_paynow.http_timeout: 30.0
+```
+
+Paynow traffic goes through the `refberg_paynow.http_client` service (an alias of `http_client`). You can override it,
+for example to use a proxy.
+
 ## Requirements
 
 - PHP 8.2 or newer

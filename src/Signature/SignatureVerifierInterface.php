@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Refberg\SyliusPaynowPlugin\Signature;
 
+use JsonException;
 use SensitiveParameter;
 
 /**
@@ -13,8 +14,11 @@ interface SignatureVerifierInterface
 {
     /**
      * Signature of an API v3 request: the compact JSON of the headers, the query parameters and the body.
+     * The query parameters are always empty: no supported endpoint uses them.
      *
      * @param string $body exactly the request body that is sent, '' for requests without a body
+     *
+     * @throws JsonException
      */
     public function signRequest(
         #[SensitiveParameter]

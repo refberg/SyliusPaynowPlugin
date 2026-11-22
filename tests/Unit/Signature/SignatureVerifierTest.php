@@ -46,6 +46,19 @@ final class SignatureVerifierTest extends TestCase
         );
     }
 
+    public function test_request_signature_with_a_body_matches_the_documented_expire_example(): void
+    {
+        self::assertSame(
+            'NK6TMwZIA7CE1ncGVwvC5PB61mhMcMIE2WqwtawGCgk=',
+            (new SignatureVerifier())->signRequest(
+                self::API_KEY,
+                self::SIGNATURE_KEY,
+                '59c6dd26-f905-487b-96c9-fd1d2bd76885',
+                implode("\n", ['{', '    "expireRecoveredPayments": false', '}']),
+            ),
+        );
+    }
+
     public function test_every_request_input_changes_the_signature(): void
     {
         $verifier = new SignatureVerifier();

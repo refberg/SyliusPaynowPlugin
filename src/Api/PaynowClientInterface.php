@@ -1,0 +1,27 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Refberg\SyliusPaynowPlugin\Api;
+
+use Refberg\SyliusPaynowPlugin\Api\Exception\PaynowException;
+use Refberg\SyliusPaynowPlugin\Api\Model\PaymentCreated;
+use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
+use Refberg\SyliusPaynowPlugin\Config\PaynowCredentials;
+
+interface PaynowClientInterface
+{
+    /**
+     * Creates a payment (POST /v3/payments). Repeating the call with the same idempotency key returns the same payment.
+     *
+     * @param array<string, mixed> $payment request body: amount, externalId, description, buyer.email and optional fields
+     *
+     * @throws PaynowException
+     */
+    public function createPayment(PaynowCredentials $credentials, array $payment, string $idempotencyKey): PaymentCreated;
+
+    /**
+     * @throws PaynowException
+     */
+    public function getPaymentStatus(PaynowCredentials $credentials, string $paymentId): PaymentStatus;
+}

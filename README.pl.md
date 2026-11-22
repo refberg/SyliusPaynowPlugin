@@ -8,6 +8,16 @@ Bramka płatności Paynow (mBank) dla Syliusa 2, oparta na Sylius Payment Reques
 Klucz API i klucz podpisu są przechowywane w postaci zaszyfrowanej i po zapisaniu nie są ponownie wyświetlane. Zostaw
 pola puste, aby zachować zapisane wartości.
 
+Zapytania do Paynow mają limit bezczynności 15 sekund, ustawiany parametrem `refberg_paynow.http_timeout`:
+
+```yaml
+parameters:
+    refberg_paynow.http_timeout: 30.0
+```
+
+Ruch do Paynow idzie przez serwis `refberg_paynow.http_client` (alias `http_client`). Możesz go nadpisać, np. żeby użyć
+proxy.
+
 ## Wymagania
 
 - PHP 8.2 lub nowszy

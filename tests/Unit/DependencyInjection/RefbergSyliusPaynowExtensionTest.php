@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace Tests\Refberg\SyliusPaynowPlugin\Unit\DependencyInjection;
 
 use PHPUnit\Framework\TestCase;
+use Refberg\SyliusPaynowPlugin\Api\PaynowClient;
+use Refberg\SyliusPaynowPlugin\Api\PaynowClientInterface;
 use Refberg\SyliusPaynowPlugin\Config\CredentialsResolverInterface;
 use Refberg\SyliusPaynowPlugin\DependencyInjection\RefbergSyliusPaynowExtension;
 use Refberg\SyliusPaynowPlugin\Form\Type\PaynowGatewayConfigurationType;
 use Refberg\SyliusPaynowPlugin\Signature\SignatureVerifierInterface;
 use Sylius\TwigHooks\DependencyInjection\SyliusTwigHooksExtension;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\DependencyInjection\Reference;
 
 final class RefbergSyliusPaynowExtensionTest extends TestCase
 {
@@ -20,10 +23,27 @@ final class RefbergSyliusPaynowExtensionTest extends TestCase
 
         (new RefbergSyliusPaynowExtension())->load([], $container);
 
-        foreach ([CredentialsResolverInterface::class, SignatureVerifierInterface::class] as $id) {
+        foreach ([CredentialsResolverInterface::class, SignatureVerifierInterface::class, PaynowClientInterface::class] as $id) {
             self::assertTrue($container->hasDefinition($id), $id);
             self::assertFalse($container->getDefinition($id)->isPublic(), $id);
         }
+    }
+
+    public function test_paynow_client_uses_the_overridable_http_client_timeout_and_logger_channel(): void
+    {
+        $container = new ContainerBuilder();
+
+        (new RefbergSyliusPaynowExtension())->load([], $container);
+
+        $definition = $container->getDefinition(PaynowClientInterface::class);
+        self::assertSame(PaynowClient::class, $definition->getClass());
+        self::assertSame('http_client', (string) $container->getAlias('refberg_paynow.http_client'));
+        self::assertEquals(15.0, $container->getParameter('refberg_paynow.http_timeout'));
+        self::assertEquals(new Reference('refberg_paynow.http_client'), $definition->getArgument(0));
+        self::assertEquals(new Reference(SignatureVerifierInterface::class), $definition->getArgument(1));
+        self::assertEquals(new Reference('logger', ContainerBuilder::IGNORE_ON_INVALID_REFERENCE), $definition->getArgument(2));
+        self::assertSame('%refberg_paynow.http_timeout%', $definition->getArgument(3));
+        self::assertSame([['channel' => 'paynow']], $definition->getTag('monolog.logger'));
     }
 
     public function test_gateway_configuration_type_is_registered_for_the_paynow_gateway(): void
