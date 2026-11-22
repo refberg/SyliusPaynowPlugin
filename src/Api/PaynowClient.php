@@ -42,6 +42,8 @@ final readonly class PaynowClient implements PaynowClientInterface
 
     private const ERROR_TYPE_PATTERN = '/^[A-Z0-9_]{1,64}$/D';
 
+    private const STATUS_PATTERN = '/^[A-Z_]{1,32}$/D';
+
     private const IDEMPOTENCY_KEY_MAX_LENGTH = 45;
 
     public function __construct(
@@ -81,7 +83,7 @@ final readonly class PaynowClient implements PaynowClientInterface
 
         $paymentId = Json::string($data, 'paymentId');
         $status = Json::string($data, 'status');
-        if (null === $paymentId || 1 !== preg_match(self::PAYMENT_ID_PATTERN, $paymentId) || null === $status) {
+        if (null === $paymentId || 1 !== preg_match(self::PAYMENT_ID_PATTERN, $paymentId) || null === $status || 1 !== preg_match(self::STATUS_PATTERN, $status)) {
             throw new PaynowApiException('Paynow payment response has no valid paymentId or status.', $statusCode);
         }
 
@@ -108,7 +110,7 @@ final readonly class PaynowClient implements PaynowClientInterface
         }
 
         $status = Json::string($data, 'status');
-        if (Json::string($data, 'paymentId') !== $paymentId || null === $status) {
+        if (Json::string($data, 'paymentId') !== $paymentId || null === $status || 1 !== preg_match(self::STATUS_PATTERN, $status)) {
             throw new PaynowApiException('Paynow payment status response is incomplete.', $statusCode);
         }
 

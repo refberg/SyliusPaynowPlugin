@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Refberg\SyliusPaynowPlugin\Payment;
 
+use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
 use Refberg\SyliusPaynowPlugin\PaynowGateway;
 use Sylius\Component\Payment\Model\PaymentInterface;
 use function is_array;
@@ -14,14 +15,20 @@ use function is_string;
  * Typed access to the Paynow data stored in Payment::$details[PaynowGateway::DETAILS_KEY].
  *
  * Shape:
- *   payments:           map Paynow paymentId => {external_id, amount, currency, status}
- *   current_payment_id: Paynow payment created most recently for this payment
+ *   payments:             map Paynow paymentId => {external_id, amount, currency, status}
+ *   current_payment_id:   Paynow payment created most recently for this payment
+ *   completed_payment_id: Paynow payment that completed this payment
+ *   warnings:             list of {type, payment_id}
  *
  * Amount and currency are the ones sent to Paynow, so later reads can be compared with them.
  * Only scalars and arrays are stored, so the data stays JSON-serializable.
  */
 final class PaymentDetails
 {
+    public const WARNING_DUPLICATE_PAYMENT = 'duplicate_payment';
+
+    public const WARNING_LATE_PAYMENT = 'payment_completed_after_failure';
+
     /** @var array<array-key, mixed> */
     private array $data;
 
@@ -88,6 +95,65 @@ final class PaymentDetails
         $value = $this->data['current_payment_id'] ?? null;
 
         return is_string($value) ? $value : null;
+    }
+
+    /**
+     * Records the latest known status of a Paynow payment of this payment. CONFIRMED is final and never replaced.
+     */
+    public function recordStatus(string $paymentId, string $status): void
+    {
+        $payments = $this->payments();
+        if (!isset($payments[$paymentId]) || PaymentStatus::STATUS_CONFIRMED === ($payments[$paymentId]['status'] ?? null)) {
+            return;
+        }
+
+        $payments[$paymentId]['status'] = $status;
+        $this->data['payments'] = $payments;
+    }
+
+    public function getCompletedPaymentId(): ?string
+    {
+        $value = $this->data['completed_payment_id'] ?? null;
+
+        return is_string($value) ? $value : null;
+    }
+
+    public function setCompletedPaymentId(string $paymentId): void
+    {
+        $this->data['completed_payment_id'] = $paymentId;
+    }
+
+    public function addWarning(string $type, string $paymentId): void
+    {
+        $warnings = $this->warnings();
+        foreach ($warnings as $warning) {
+            if ($warning['type'] === $type && $warning['payment_id'] === $paymentId) {
+                return;
+            }
+        }
+
+        $warnings[] = ['type' => $type, 'payment_id' => $paymentId];
+        $this->data['warnings'] = $warnings;
+    }
+
+    /**
+     * @return list<array{type: string, payment_id: string}>
+     */
+    public function warnings(): array
+    {
+        $warnings = $this->data['warnings'] ?? [];
+        if (!is_array($warnings)) {
+            return [];
+        }
+
+        $result = [];
+        foreach ($warnings as $warning) {
+            if (is_array($warning) && is_string($warning['type'] ?? null) && is_string($warning['payment_id'] ?? null)) {
+                $result[] = ['type' => $warning['type'], 'payment_id' => $warning['payment_id']];
+            }
+        }
+
+        return $result;
     }
 
     private function string(string $paymentId, string $field): ?string

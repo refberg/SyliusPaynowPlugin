@@ -67,12 +67,60 @@ final class PaymentDetailsTest extends TestCase
         self::assertNull($details->getCurrentPaymentId());
     }
 
+    public function test_status_is_recorded_only_for_a_known_payment(): void
+    {
+        $details = PaymentDetails::of(new Payment());
+        $details->addPayment('P-1', 'order-1-3f2504e04f89', 1500, 'PLN', PaymentStatus::STATUS_NEW);
+
+        $details->recordStatus('P-1', PaymentStatus::STATUS_PENDING);
+        $details->recordStatus('P-9', PaymentStatus::STATUS_CONFIRMED);
+
+        self::assertSame(PaymentStatus::STATUS_PENDING, $details->getStatus('P-1'));
+        self::assertFalse($details->hasPayment('P-9'));
+    }
+
+    public function test_confirmed_status_is_never_replaced(): void
+    {
+        $details = PaymentDetails::of(new Payment());
+        $details->addPayment('P-1', 'order-1-3f2504e04f89', 1500, 'PLN', PaymentStatus::STATUS_NEW);
+
+        $details->recordStatus('P-1', PaymentStatus::STATUS_CONFIRMED);
+        $details->recordStatus('P-1', PaymentStatus::STATUS_PENDING);
+
+        self::assertSame(PaymentStatus::STATUS_CONFIRMED, $details->getStatus('P-1'));
+    }
+
+    public function test_completed_payment_and_warnings_are_saved(): void
+    {
+        $payment = new Payment();
+        $details = PaymentDetails::of($payment);
+        self::assertNull($details->getCompletedPaymentId());
+        self::assertSame([], $details->warnings());
+
+        $details->setCompletedPaymentId('P-1');
+        $details->addWarning(PaymentDetails::WARNING_DUPLICATE_PAYMENT, 'P-2');
+        $details->addWarning(PaymentDetails::WARNING_DUPLICATE_PAYMENT, 'P-2');
+        $details->addWarning(PaymentDetails::WARNING_LATE_PAYMENT, 'P-2');
+        $details->addWarning(PaymentDetails::WARNING_DUPLICATE_PAYMENT, 'P-3');
+        $details->save();
+
+        $read = PaymentDetails::of($payment);
+        self::assertSame('P-1', $read->getCompletedPaymentId());
+        self::assertSame([
+            ['type' => 'duplicate_payment', 'payment_id' => 'P-2'],
+            ['type' => 'payment_completed_after_failure', 'payment_id' => 'P-2'],
+            ['type' => 'duplicate_payment', 'payment_id' => 'P-3'],
+        ], $read->warnings());
+    }
+
     public function test_corrupted_details_are_read_as_empty(): void
     {
         $payment = new Payment();
         $payment->setDetails([PaynowGateway::DETAILS_KEY => [
             'payments' => ['P-1' => 'x', 'P-2' => ['external_id' => 5, 'amount' => '1500', 'currency' => 1, 'status' => false]],
             'current_payment_id' => 5,
+            'completed_payment_id' => 5,
+            'warnings' => ['x', ['type' => 5, 'payment_id' => 'P-1'], ['type' => 'duplicate_payment', 'payment_id' => 5], ['type' => 'duplicate_payment', 'payment_id' => 'P-1']],
         ]]);
         $details = PaymentDetails::of($payment);
 
@@ -83,6 +131,11 @@ final class PaymentDetailsTest extends TestCase
         self::assertNull($details->getCurrency('P-2'));
         self::assertNull($details->getStatus('P-2'));
         self::assertNull($details->getCurrentPaymentId());
+        self::assertNull($details->getCompletedPaymentId());
+        self::assertSame([['type' => 'duplicate_payment', 'payment_id' => 'P-1']], $details->warnings());
+
+        $payment->setDetails([PaynowGateway::DETAILS_KEY => ['warnings' => 'x']]);
+        self::assertSame([], PaymentDetails::of($payment)->warnings());
 
         foreach (['x', ['payments' => 'x']] as $corrupted) {
             $payment->setDetails([PaynowGateway::DETAILS_KEY => $corrupted]);

@@ -16,8 +16,11 @@ use Refberg\SyliusPaynowPlugin\Order\ExternalIdGenerator;
 use Refberg\SyliusPaynowPlugin\Order\ExternalIdGeneratorInterface;
 use Refberg\SyliusPaynowPlugin\Order\PaymentRequestBodyFactory;
 use Refberg\SyliusPaynowPlugin\Order\PaymentRequestBodyFactoryInterface;
+use Refberg\SyliusPaynowPlugin\Order\PaymentValidatorInterface;
 use Refberg\SyliusPaynowPlugin\OrderPay\CaptureHttpResponseProvider;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentLockerInterface;
+use Refberg\SyliusPaynowPlugin\Payment\PaymentStateApplierInterface;
+use Refberg\SyliusPaynowPlugin\Payment\PaymentSynchronizerInterface;
 use Refberg\SyliusPaynowPlugin\Signature\SignatureVerifierInterface;
 use Sylius\Bundle\ShopBundle\SyliusShopBundle;
 use Sylius\TwigHooks\DependencyInjection\SyliusTwigHooksExtension;
@@ -32,7 +35,7 @@ final class RefbergSyliusPaynowExtensionTest extends TestCase
 
         (new RefbergSyliusPaynowExtension())->load([], $container);
 
-        foreach ([CredentialsResolverInterface::class, SignatureVerifierInterface::class, PaynowClientInterface::class, ExternalIdGeneratorInterface::class, PaymentRequestBodyFactoryInterface::class, PaymentLockerInterface::class] as $id) {
+        foreach ([CredentialsResolverInterface::class, SignatureVerifierInterface::class, PaynowClientInterface::class, ExternalIdGeneratorInterface::class, PaymentRequestBodyFactoryInterface::class, PaymentLockerInterface::class, PaymentValidatorInterface::class, PaymentStateApplierInterface::class, PaymentSynchronizerInterface::class] as $id) {
             self::assertTrue($container->hasDefinition($id), $id);
             self::assertFalse($container->getDefinition($id)->isPublic(), $id);
         }
@@ -53,6 +56,17 @@ final class RefbergSyliusPaynowExtensionTest extends TestCase
         self::assertEquals(new Reference('logger', ContainerBuilder::IGNORE_ON_INVALID_REFERENCE), $definition->getArgument(2));
         self::assertSame('%refberg_paynow.http_timeout%', $definition->getArgument(3));
         self::assertSame([['channel' => 'paynow']], $definition->getTag('monolog.logger'));
+    }
+
+    public function test_payment_state_services_log_to_the_paynow_channel(): void
+    {
+        $container = self::container();
+
+        (new RefbergSyliusPaynowExtension())->load([], $container);
+
+        foreach ([PaymentStateApplierInterface::class, PaymentSynchronizerInterface::class] as $id) {
+            self::assertSame([['channel' => 'paynow']], $container->getDefinition($id)->getTag('monolog.logger'), $id);
+        }
     }
 
     public function test_without_the_shop_the_payment_request_body_factory_has_no_after_pay_url_provider(): void

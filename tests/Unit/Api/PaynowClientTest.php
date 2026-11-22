@@ -134,6 +134,10 @@ final class PaynowClientTest extends TestCase
         yield 'payment ID with a path' => [['paymentId' => '../x', 'status' => 'NEW'], 'no valid paymentId or status'];
         yield 'payment ID with a new line' => [['paymentId' => "P-1\n", 'status' => 'NEW'], 'no valid paymentId or status'];
         yield 'no status' => [['paymentId' => 'P-1'], 'no valid paymentId or status'];
+        yield 'status in lower case' => [['paymentId' => 'P-1', 'status' => 'new'], 'no valid paymentId or status'];
+        yield 'status with a lower case prefix' => [['paymentId' => 'P-1', 'status' => 'xNEW'], 'no valid paymentId or status'];
+        yield 'status with a new line' => [['paymentId' => 'P-1', 'status' => "NEW\n"], 'no valid paymentId or status'];
+        yield 'status of 33 characters' => [['paymentId' => 'P-1', 'status' => str_repeat('A', 33)], 'no valid paymentId or status'];
         yield 'plain HTTP redirect' => [['paymentId' => 'P-1', 'status' => 'NEW', 'redirectUrl' => 'http://paywall.paynow.pl/P-1'], 'no valid redirect URL'];
         yield 'javascript redirect' => [['paymentId' => 'P-1', 'status' => 'NEW', 'redirectUrl' => 'javascript:alert(1)'], 'no valid redirect URL'];
         yield 'redirect without host' => [['paymentId' => 'P-1', 'status' => 'NEW', 'redirectUrl' => 'https:///P-1'], 'no valid redirect URL'];
@@ -207,6 +211,10 @@ final class PaynowClientTest extends TestCase
     {
         yield 'another payment' => [['paymentId' => 'OTHER-1', 'status' => 'CONFIRMED']];
         yield 'no status' => [['paymentId' => 'NOLV-8F9-08K-WGD']];
+        yield 'status in lower case' => [['paymentId' => 'NOLV-8F9-08K-WGD', 'status' => 'confirmed']];
+        yield 'status with a lower case prefix' => [['paymentId' => 'NOLV-8F9-08K-WGD', 'status' => 'xCONFIRMED']];
+        yield 'status with a new line' => [['paymentId' => 'NOLV-8F9-08K-WGD', 'status' => "CONFIRMED\n"]];
+        yield 'status of 33 characters' => [['paymentId' => 'NOLV-8F9-08K-WGD', 'status' => str_repeat('A', 33)]];
     }
 
     /**
@@ -221,6 +229,13 @@ final class PaynowClientTest extends TestCase
         $this->expectExceptionMessage('incomplete');
 
         $client->getPaymentStatus(self::credentials(), 'NOLV-8F9-08K-WGD');
+    }
+
+    public function test_unknown_status_of_32_characters_is_accepted(): void
+    {
+        $client = new PaynowClient(new MockHttpClient(new MockResponse((string) json_encode(['paymentId' => 'NOLV-8F9-08K-WGD', 'status' => str_repeat('A', 31) . '_']), ['http_code' => 200])), new SignatureVerifier());
+
+        self::assertSame(str_repeat('A', 31) . '_', $client->getPaymentStatus(self::credentials(), 'NOLV-8F9-08K-WGD')->status);
     }
 
     public function test_invalid_payment_id_is_rejected_without_calling_paynow(): void

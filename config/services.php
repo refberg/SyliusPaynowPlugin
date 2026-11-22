@@ -16,9 +16,15 @@ use Refberg\SyliusPaynowPlugin\Order\ExternalIdGenerator;
 use Refberg\SyliusPaynowPlugin\Order\ExternalIdGeneratorInterface;
 use Refberg\SyliusPaynowPlugin\Order\PaymentRequestBodyFactory;
 use Refberg\SyliusPaynowPlugin\Order\PaymentRequestBodyFactoryInterface;
+use Refberg\SyliusPaynowPlugin\Order\PaymentValidator;
+use Refberg\SyliusPaynowPlugin\Order\PaymentValidatorInterface;
 use Refberg\SyliusPaynowPlugin\OrderPay\CaptureHttpResponseProvider;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentLocker;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentLockerInterface;
+use Refberg\SyliusPaynowPlugin\Payment\PaymentStateApplier;
+use Refberg\SyliusPaynowPlugin\Payment\PaymentStateApplierInterface;
+use Refberg\SyliusPaynowPlugin\Payment\PaymentSynchronizer;
+use Refberg\SyliusPaynowPlugin\Payment\PaymentSynchronizerInterface;
 use Refberg\SyliusPaynowPlugin\PaynowGateway;
 use Refberg\SyliusPaynowPlugin\Signature\SignatureVerifier;
 use Refberg\SyliusPaynowPlugin\Signature\SignatureVerifierInterface;
@@ -58,6 +64,21 @@ return static function (ContainerConfigurator $container): void {
 
     $services->set(PaymentLockerInterface::class, PaymentLocker::class)
         ->args([service('doctrine.orm.entity_manager')]);
+
+    $services->set(PaymentValidatorInterface::class, PaymentValidator::class);
+
+    $services->set(PaymentStateApplierInterface::class, PaymentStateApplier::class)
+        ->args([service('sylius_abstraction.state_machine'), $logger])
+        ->tag('monolog.logger', $channel);
+
+    $services->set(PaymentSynchronizerInterface::class, PaymentSynchronizer::class)
+        ->args([
+            service(PaynowClientInterface::class),
+            service(PaymentValidatorInterface::class),
+            service(PaymentStateApplierInterface::class),
+            $logger,
+        ])
+        ->tag('monolog.logger', $channel);
 
     // Admin: gateway configuration form
     $services->set(PaynowGatewayConfigurationType::class)
