@@ -17,6 +17,7 @@
     ],
     "require": {
         "php": "^8.2",
+        "ext-json": "*",
         "sylius/sylius": "~2.2.12 || ^2.3.2",
         "symfony/config": "^6.4 || ^7.4 || ^8.0",
         "symfony/dependency-injection": "^6.4 || ^7.4 || ^8.0",

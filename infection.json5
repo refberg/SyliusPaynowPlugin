@@ -1,8 +1,10 @@
 {
-    // Mutation testing covers the logic that has unit tests: keeping stored secrets in the gateway configuration.
+    // Mutation testing covers the logic that has unit tests: gateway configuration, credentials and signatures.
     "source": {
         "directories": [
-            "src/Form"
+            "src/Config",
+            "src/Form",
+            "src/Signature"
         ]
     },
     "phpUnit": {

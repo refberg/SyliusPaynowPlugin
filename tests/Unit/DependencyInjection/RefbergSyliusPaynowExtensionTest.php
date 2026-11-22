@@ -5,13 +5,27 @@ declare(strict_types=1);
 namespace Tests\Refberg\SyliusPaynowPlugin\Unit\DependencyInjection;
 
 use PHPUnit\Framework\TestCase;
+use Refberg\SyliusPaynowPlugin\Config\CredentialsResolverInterface;
 use Refberg\SyliusPaynowPlugin\DependencyInjection\RefbergSyliusPaynowExtension;
 use Refberg\SyliusPaynowPlugin\Form\Type\PaynowGatewayConfigurationType;
+use Refberg\SyliusPaynowPlugin\Signature\SignatureVerifierInterface;
 use Sylius\TwigHooks\DependencyInjection\SyliusTwigHooksExtension;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 
 final class RefbergSyliusPaynowExtensionTest extends TestCase
 {
+    public function test_every_injected_service_is_registered_under_its_interface(): void
+    {
+        $container = new ContainerBuilder();
+
+        (new RefbergSyliusPaynowExtension())->load([], $container);
+
+        foreach ([CredentialsResolverInterface::class, SignatureVerifierInterface::class] as $id) {
+            self::assertTrue($container->hasDefinition($id), $id);
+            self::assertFalse($container->getDefinition($id)->isPublic(), $id);
+        }
+    }
+
     public function test_gateway_configuration_type_is_registered_for_the_paynow_gateway(): void
     {
         $container = new ContainerBuilder();

@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace Tests\Refberg\SyliusPaynowPlugin\Integration;
 
 use Doctrine\Persistence\ObjectRepository;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Sylius\Component\Core\Model\AdminUserInterface;
 use Sylius\Component\Core\Model\PaymentMethodInterface;
 use Sylius\Component\Payment\Model\GatewayConfigInterface;
 use Symfony\Component\DomCrawler\Crawler;
+use Symfony\Component\HttpFoundation\Response;
 use function sprintf;
 
 final class AdminGatewayConfigurationTest extends IntegrationTestCase
@@ -97,6 +99,32 @@ final class AdminGatewayConfigurationTest extends IntegrationTestCase
         self::assertIsString($rawConfig);
         self::assertStringNotContainsString(self::API_KEY, $rawConfig);
         self::assertStringNotContainsString(self::SIGNATURE_KEY, $rawConfig);
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function requiredSecretFields(): iterable
+    {
+        yield 'API key' => ['api_key'];
+        yield 'signature key' => ['signature_key'];
+    }
+
+    #[DataProvider('requiredSecretFields')]
+    public function test_creating_a_paynow_method_without_a_secret_is_rejected_and_nothing_is_stored(string $emptyField): void
+    {
+        $crawler = $this->client->request('GET', '/admin/payment-methods/new/refberg_paynow');
+        $form = $crawler->filterXPath('//form[@name="sylius_admin_payment_method"]')->form();
+        $form['sylius_admin_payment_method[code]'] = self::METHOD_CODE;
+        $form[sprintf(self::FIELD, 'api_key')] = self::API_KEY;
+        $form[sprintf(self::FIELD, 'signature_key')] = self::SIGNATURE_KEY;
+        $form[sprintf(self::FIELD, $emptyField)] = '';
+
+        $this->client->submit($form);
+
+        self::assertResponseStatusCodeSame(Response::HTTP_UNPROCESSABLE_ENTITY);
+        $this->em()->clear();
+        self::assertNull(self::service(ObjectRepository::class, 'sylius.repository.payment_method')->findOneBy(['code' => self::METHOD_CODE]));
     }
 
     private function createStoredMethod(): void
