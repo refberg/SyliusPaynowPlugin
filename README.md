@@ -5,8 +5,7 @@ Paynow (mBank) payment gateway for Sylius 2, built on Sylius Payment Requests (n
 **Status: under construction.** The plugin adds the Paynow gateway configuration to the admin panel
 (environment, API key, signature key). Paying in the shop creates a Paynow payment and redirects the customer
 to Paynow. When the customer comes back, the payment status is read from the Paynow API and a confirmed payment marks
-the order as paid. Paynow notifications are not supported yet, so an order paid by a customer who does not come back
-stays unpaid. Do not use it in production.
+the order as paid. Do not use it in production.
 
 The API key and the signature key are stored encrypted and are never shown again after saving. Leave the fields empty
 to keep the stored values.
@@ -21,6 +20,13 @@ parameters:
 
 Paynow traffic goes through the `refberg_paynow.http_client` service (an alias of `http_client`). You can override it,
 for example to use a proxy.
+
+## Notifications
+
+In the Paynow panel, set the notification URL to `https://<your-shop>/payment-methods/<PAYMENT_METHOD_CODE>`.
+Each notification is verified with its signature, and the payment status is always read again from the Paynow API.
+Disable the retrying of rejected or failed payments in the Paynow panel: a retry creates a new Paynow payment that
+the plugin does not link to the order.
 
 ## Requirements
 

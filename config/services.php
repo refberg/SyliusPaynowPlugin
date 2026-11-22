@@ -32,6 +32,8 @@ use Refberg\SyliusPaynowPlugin\Payment\PaymentStateApplierInterface;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentSynchronizer;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentSynchronizerInterface;
 use Refberg\SyliusPaynowPlugin\PaynowGateway;
+use Refberg\SyliusPaynowPlugin\Provider\NotifyResponseProvider;
+use Refberg\SyliusPaynowPlugin\Provider\PaynowNotifyPaymentProvider;
 use Refberg\SyliusPaynowPlugin\Signature\SignatureVerifier;
 use Refberg\SyliusPaynowPlugin\Signature\SignatureVerifierInterface;
 use Sylius\Bundle\PaymentBundle\CommandProvider\ActionsCommandProvider;
@@ -141,6 +143,20 @@ return static function (ContainerConfigurator $container): void {
     foreach ([StatusPaymentRequestHandler::class, NotifyPaymentRequestHandler::class] as $class) {
         $services->get($class)->arg('$paymentRequestRepository', service('sylius.repository.payment_request'));
     }
+
+    // Notifications
+    $services->set(PaynowNotifyPaymentProvider::class)
+        ->args([
+            service(CredentialsResolverInterface::class),
+            service(NotificationParserInterface::class),
+            service(ExternalIdGeneratorInterface::class),
+            service('sylius.repository.payment'),
+        ])
+        ->tag('sylius.payment_request.payment_notify_provider');
+
+    $services->set(NotifyResponseProvider::class)
+        ->decorate('sylius.provider.payment_request.notify_response')
+        ->args([service('.inner'), service(CredentialsResolverInterface::class)]);
 
     // HTTP responses (shop pay page)
     $services->set('refberg_paynow.http_response_provider', ActionsHttpResponseProvider::class)

@@ -5,8 +5,7 @@ Bramka płatności Paynow (mBank) dla Syliusa 2, oparta na Sylius Payment Reques
 **Status: w budowie.** Plugin dodaje konfigurację bramki Paynow w panelu administracyjnym
 (środowisko, klucz API, klucz podpisu). Płatność w sklepie tworzy płatność w Paynow i przekierowuje do niej klienta,
 a po powrocie klienta plugin odczytuje status płatności z API Paynow i potwierdzona płatność oznacza zamówienie jako
-opłacone. Notyfikacje Paynow nie są jeszcze obsługiwane, więc zamówienie opłacone przez klienta, który nie wróci do sklepu,
-pozostaje nieopłacone. Nie używaj produkcyjnie.
+opłacone. Nie używaj produkcyjnie.
 
 Klucz API i klucz podpisu są przechowywane w postaci zaszyfrowanej i po zapisaniu nie są ponownie wyświetlane. Zostaw
 pola puste, aby zachować zapisane wartości.
@@ -20,6 +19,13 @@ parameters:
 
 Ruch do Paynow idzie przez serwis `refberg_paynow.http_client` (alias `http_client`). Możesz go nadpisać, np. żeby użyć
 proxy.
+
+## Notyfikacje
+
+W panelu Paynow ustaw adres notyfikacji `https://<twój-sklep>/payment-methods/<KOD_METODY_PŁATNOŚCI>`.
+Każda notyfikacja jest weryfikowana podpisem, a status płatności jest zawsze odczytywany ponownie z API Paynow.
+Wyłącz w panelu Paynow ponawianie odrzuconych lub nieudanych płatności: ponowienie tworzy nową płatność Paynow,
+której plugin nie wiąże z zamówieniem.
 
 ## Wymagania
 

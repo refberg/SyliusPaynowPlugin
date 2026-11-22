@@ -25,8 +25,12 @@ use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 use Symfony\Component\HttpFoundation\Response;
 use Tests\Refberg\SyliusPaynowPlugin\Support\FakePaynow;
+use function base64_encode;
+use function hash_hmac;
+use function json_encode;
 use function parse_url;
 use function strtolower;
+use const JSON_THROW_ON_ERROR;
 use const PHP_URL_PATH;
 
 abstract class IntegrationTestCase extends WebTestCase
@@ -182,6 +186,40 @@ abstract class IntegrationTestCase extends WebTestCase
         $this->client->request('GET', (string) parse_url($continueUrl, PHP_URL_PATH));
 
         return $this->client->getResponse();
+    }
+
+    protected function notify(string $body, ?string $signature, string $methodCode = self::METHOD_CODE): Response
+    {
+        $server = ['CONTENT_TYPE' => 'application/json'];
+        if (null !== $signature) {
+            $server['HTTP_SIGNATURE'] = $signature;
+        }
+        $this->client->request('POST', '/payment-methods/' . $methodCode, server: $server, content: $body);
+
+        return $this->client->getResponse();
+    }
+
+    /**
+     * Sends the signed status notification Paynow sends for this payment.
+     */
+    protected function notifyPayment(string $paymentId, string $status = 'CONFIRMED'): Response
+    {
+        $body = json_encode([
+            'paymentId' => $paymentId,
+            'externalId' => $this->paynow->payment($paymentId)['request']['externalId'] ?? null,
+            'status' => $status,
+            'modifiedAt' => '2026-11-22T10:00:00',
+        ], JSON_THROW_ON_ERROR);
+
+        return $this->notify($body, self::signNotification($body));
+    }
+
+    /**
+     * Notification signature computed independently of the plugin's SignatureVerifier.
+     */
+    protected static function signNotification(string $body): string
+    {
+        return base64_encode(hash_hmac('sha256', $body, self::SIGNATURE_KEY, true));
     }
 
     protected function reloadPayment(PaymentInterface $payment): PaymentInterface

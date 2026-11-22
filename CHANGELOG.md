@@ -12,7 +12,9 @@
   service (an alias of `http_client`).
 - Paying in the shop creates a Paynow payment and redirects the customer to the Paynow paywall.
 - When the customer comes back from Paynow, the payment status is read from the Paynow API: a confirmed payment
-  marks the order as paid, and a rejected, expired, abandoned or cancelled one lets the customer pay again.
-  Coming back without paying changes nothing. Paynow notifications are not handled yet.
-- Handling of a signed Paynow notification: the signature is verified against the raw body and the payment
-  status is read from the Paynow API. The notify endpoint accepts Paynow notifications in a later step.
+  marks the order as paid, and a rejected, error, expired, abandoned or cancelled one lets the customer pay again.
+  Coming back without paying changes nothing.
+- Paynow notifications at `/payment-methods/<CODE>` (the payment method code): the signature is verified against
+  the raw body and the payment status is read from the Paynow API. An accepted notification is answered with HTTP 200,
+  a wrong signature or body with HTTP 400 without storing anything, and a payment method without credentials
+  with HTTP 503.

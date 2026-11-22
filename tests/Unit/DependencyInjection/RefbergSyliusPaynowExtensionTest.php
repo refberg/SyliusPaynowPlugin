@@ -27,6 +27,8 @@ use Refberg\SyliusPaynowPlugin\OrderPay\CaptureHttpResponseProvider;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentLockerInterface;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentStateApplierInterface;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentSynchronizerInterface;
+use Refberg\SyliusPaynowPlugin\Provider\NotifyResponseProvider;
+use Refberg\SyliusPaynowPlugin\Provider\PaynowNotifyPaymentProvider;
 use Refberg\SyliusPaynowPlugin\Signature\SignatureVerifierInterface;
 use Sylius\Bundle\ShopBundle\SyliusShopBundle;
 use Sylius\TwigHooks\DependencyInjection\SyliusTwigHooksExtension;
@@ -157,6 +159,26 @@ final class RefbergSyliusPaynowExtensionTest extends TestCase
         $commandProvider = $container->getDefinition('refberg_paynow.command_provider.notify');
         self::assertSame([NotifyPaymentRequest::class], $commandProvider->getArguments());
         self::assertSame([['action' => 'notify']], $commandProvider->getTag('refberg_paynow.command_provider'));
+    }
+
+    public function test_notify_endpoint_finds_the_payment_and_answers_paynow_notifications(): void
+    {
+        $container = self::container();
+
+        (new RefbergSyliusPaynowExtension())->load([], $container);
+
+        $paymentProvider = $container->getDefinition(PaynowNotifyPaymentProvider::class);
+        self::assertSame([[]], $paymentProvider->getTag('sylius.payment_request.payment_notify_provider'));
+        self::assertEquals([
+            new Reference(CredentialsResolverInterface::class),
+            new Reference(NotificationParserInterface::class),
+            new Reference(ExternalIdGeneratorInterface::class),
+            new Reference('sylius.repository.payment'),
+        ], $paymentProvider->getArguments());
+
+        $responseProvider = $container->getDefinition(NotifyResponseProvider::class);
+        self::assertSame(['sylius.provider.payment_request.notify_response', null, 0], $responseProvider->getDecoratedService());
+        self::assertEquals([new Reference('.inner'), new Reference(CredentialsResolverInterface::class)], $responseProvider->getArguments());
     }
 
     public function test_gateway_configuration_type_is_registered_for_the_paynow_gateway(): void

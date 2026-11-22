@@ -5,8 +5,15 @@ declare(strict_types=1);
 namespace Tests\Refberg\SyliusPaynowPlugin\Integration;
 
 use Doctrine\Persistence\ObjectRepository;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
+use Refberg\SyliusPaynowPlugin\PaynowGateway;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
+use Symfony\Component\HttpFoundation\Response;
+use function json_encode;
+use function substr;
+use const JSON_PRETTY_PRINT;
+use const JSON_THROW_ON_ERROR;
 
 final class ShopPaymentFlowTest extends IntegrationTestCase
 {
@@ -158,5 +165,188 @@ final class ShopPaymentFlowTest extends IntegrationTestCase
         self::assertSame(PaymentRequestInterface::STATE_FAILED, $statuses[0]->getState());
         $captures = $this->paymentRequests(PaymentRequestInterface::ACTION_CAPTURE);
         self::assertSame(PaymentRequestInterface::STATE_PROCESSING, $captures[0]->getState());
+    }
+
+    public function test_signed_notification_pays_the_order_without_the_customer_returning(): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        [$paymentId] = $this->paynow->paymentIds();
+        $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_CONFIRMED);
+
+        $response = $this->notifyPayment($paymentId);
+
+        self::assertSame(Response::HTTP_OK, $response->getStatusCode());
+        self::assertSame('', $response->getContent());
+        $payment = $this->reloadPayment($payment);
+        self::assertSame('completed', $payment->getState());
+        self::assertSame('paid', $payment->getOrder()?->getPaymentState());
+        self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $this->paymentRequests(PaymentRequestInterface::ACTION_CAPTURE)[0]->getState());
+        $notifies = $this->paymentRequests(PaymentRequestInterface::ACTION_NOTIFY);
+        self::assertCount(1, $notifies);
+        self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $notifies[0]->getState());
+    }
+
+    public function test_duplicated_notifications_pay_the_order_once(): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        [$paymentId] = $this->paynow->paymentIds();
+        $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_CONFIRMED);
+        self::assertSame(Response::HTTP_OK, $this->notifyPayment($paymentId)->getStatusCode());
+        $details = $this->reloadPayment($payment)->getDetails();
+
+        self::assertSame(Response::HTTP_OK, $this->notifyPayment($paymentId)->getStatusCode());
+        self::assertSame(Response::HTTP_OK, $this->notifyPayment($paymentId)->getStatusCode());
+
+        $payment = $this->reloadPayment($payment);
+        self::assertSame('completed', $payment->getState());
+        self::assertSame($details, $payment->getDetails());
+        self::assertSame('paid', $payment->getOrder()?->getPaymentState());
+        self::assertCount(1, $payment->getOrder()->getPayments());
+        self::assertSame($paymentId, $this->details($payment)->getCompletedPaymentId());
+    }
+
+    public function test_late_pending_notification_does_not_undo_the_payment(): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        [$paymentId] = $this->paynow->paymentIds();
+        $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_CONFIRMED);
+        $this->notifyPayment($paymentId);
+
+        self::assertSame(Response::HTTP_OK, $this->notifyPayment($paymentId, PaymentStatus::STATUS_PENDING)->getStatusCode());
+
+        self::assertSame('completed', $this->reloadPayment($payment)->getState());
+    }
+
+    public function test_notification_status_is_ignored_in_favour_of_the_paynow_api(): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        [$paymentId] = $this->paynow->paymentIds();
+        $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_PENDING);
+
+        self::assertSame(Response::HTTP_OK, $this->notifyPayment($paymentId)->getStatusCode());
+
+        self::assertSame('new', $this->reloadPayment($payment)->getState());
+    }
+
+    /**
+     * @return iterable<string, array{0: callable(string, string): array{0: string, 1: ?string}}>
+     */
+    public static function invalidNotifications(): iterable
+    {
+        yield 'wrong signature' => [static fn (string $body, string $signature): array => [$body, self::signNotification($body . ' ')]];
+        yield 'missing signature' => [static fn (string $body, string $signature): array => [$body, null]];
+        yield 'body changed after signing' => [static fn (string $body, string $signature): array => [substr($body, 0, -3) . 'X"}', $signature]];
+        yield 'not json' => [static fn (string $body, string $signature): array => ['not json', self::signNotification('not json')]];
+    }
+
+    /**
+     * @param callable(string, string): array{0: string, 1: ?string} $tamper
+     */
+    #[DataProvider('invalidNotifications')]
+    public function test_invalid_notification_is_rejected_before_anything_is_stored(callable $tamper): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        [$paymentId] = $this->paynow->paymentIds();
+        $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_CONFIRMED);
+        $body = json_encode([
+            'paymentId' => $paymentId,
+            'externalId' => $this->paynow->payment($paymentId)['request']['externalId'] ?? null,
+            'status' => PaymentStatus::STATUS_CONFIRMED,
+        ], JSON_THROW_ON_ERROR);
+        [$sentBody, $signature] = $tamper($body, self::signNotification($body));
+
+        self::assertSame(Response::HTTP_BAD_REQUEST, $this->notify($sentBody, $signature)->getStatusCode());
+
+        self::assertSame('new', $this->reloadPayment($payment)->getState());
+        self::assertCount(0, $this->paymentRequests(PaymentRequestInterface::ACTION_NOTIFY));
+        self::assertCount(0, $this->paynow->requests('GET'));
+    }
+
+    public function test_notification_body_reaches_the_handler_byte_for_byte(): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        [$paymentId] = $this->paynow->paymentIds();
+        $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_CONFIRMED);
+        $body = json_encode([
+            'paymentId' => $paymentId,
+            'externalId' => $this->paynow->payment($paymentId)['request']['externalId'] ?? null,
+            'status' => PaymentStatus::STATUS_CONFIRMED,
+        ], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR);
+
+        self::assertSame(Response::HTTP_OK, $this->notify($body, self::signNotification($body))->getStatusCode());
+
+        self::assertSame('completed', $this->reloadPayment($payment)->getState());
+    }
+
+    public function test_signed_notification_for_an_unknown_payment_returns_404(): void
+    {
+        $this->createPlacedOrder();
+        $body = json_encode(['paymentId' => 'UNKNOWN-1', 'externalId' => '000000001-999999-abcdefabcdef', 'status' => 'CONFIRMED'], JSON_THROW_ON_ERROR);
+
+        self::assertSame(Response::HTTP_NOT_FOUND, $this->notify($body, self::signNotification($body))->getStatusCode());
+
+        self::assertCount(0, $this->paymentRequests(PaymentRequestInterface::ACTION_NOTIFY));
+    }
+
+    public function test_notification_with_a_paynow_payment_not_linked_to_the_payment_fails_the_notify_request(): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        [$paymentId] = $this->paynow->paymentIds();
+        $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_CONFIRMED);
+        $body = json_encode([
+            'paymentId' => 'OTHER-PAYMENT',
+            'externalId' => $this->paynow->payment($paymentId)['request']['externalId'] ?? null,
+            'status' => PaymentStatus::STATUS_CONFIRMED,
+        ], JSON_THROW_ON_ERROR);
+
+        self::assertSame(Response::HTTP_OK, $this->notify($body, self::signNotification($body))->getStatusCode());
+
+        self::assertSame('new', $this->reloadPayment($payment)->getState());
+        $notifies = $this->paymentRequests(PaymentRequestInterface::ACTION_NOTIFY);
+        self::assertCount(1, $notifies);
+        self::assertSame(PaymentRequestInterface::STATE_FAILED, $notifies[0]->getState());
+        self::assertCount(0, $this->paynow->requests('GET'));
+    }
+
+    public function test_paynow_error_while_handling_a_notification_lets_paynow_retry(): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        [$paymentId] = $this->paynow->paymentIds();
+        $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_CONFIRMED);
+        $this->paynow->failNextRequest(503);
+
+        self::assertGreaterThanOrEqual(500, $this->notifyPayment($paymentId)->getStatusCode());
+        self::assertSame('new', $this->reloadPayment($payment)->getState());
+
+        self::assertSame(Response::HTTP_OK, $this->notifyPayment($paymentId)->getStatusCode());
+        self::assertSame('completed', $this->reloadPayment($payment)->getState());
+    }
+
+    public function test_notification_for_a_method_without_credentials_returns_503_so_paynow_retries(): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        [$paymentId] = $this->paynow->paymentIds();
+        $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_CONFIRMED);
+        $this->createPaynowMethod('PAYNOW_EMPTY')->getGatewayConfig()?->setConfig([PaynowGateway::CONFIG_ENVIRONMENT => 'sandbox']);
+        $this->em()->flush();
+        $body = json_encode([
+            'paymentId' => $paymentId,
+            'externalId' => $this->paynow->payment($paymentId)['request']['externalId'] ?? null,
+            'status' => PaymentStatus::STATUS_CONFIRMED,
+        ], JSON_THROW_ON_ERROR);
+
+        self::assertSame(Response::HTTP_SERVICE_UNAVAILABLE, $this->notify($body, self::signNotification($body), 'PAYNOW_EMPTY')->getStatusCode());
+
+        self::assertSame('new', $this->reloadPayment($payment)->getState());
+        self::assertCount(0, $this->paymentRequests(PaymentRequestInterface::ACTION_NOTIFY));
     }
 }
