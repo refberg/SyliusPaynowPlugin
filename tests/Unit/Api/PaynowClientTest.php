@@ -132,6 +132,7 @@ final class PaynowClientTest extends TestCase
     {
         yield 'no payment ID' => [['status' => 'NEW'], 'no valid paymentId or status'];
         yield 'payment ID with a path' => [['paymentId' => '../x', 'status' => 'NEW'], 'no valid paymentId or status'];
+        yield 'payment ID with a new line' => [['paymentId' => "P-1\n", 'status' => 'NEW'], 'no valid paymentId or status'];
         yield 'no status' => [['paymentId' => 'P-1'], 'no valid paymentId or status'];
         yield 'plain HTTP redirect' => [['paymentId' => 'P-1', 'status' => 'NEW', 'redirectUrl' => 'http://paywall.paynow.pl/P-1'], 'no valid redirect URL'];
         yield 'javascript redirect' => [['paymentId' => 'P-1', 'status' => 'NEW', 'redirectUrl' => 'javascript:alert(1)'], 'no valid redirect URL'];
@@ -224,7 +225,7 @@ final class PaynowClientTest extends TestCase
 
     public function test_invalid_payment_id_is_rejected_without_calling_paynow(): void
     {
-        foreach (['', '../x', 'NOLV-8F9/status', str_repeat('A', 65)] as $paymentId) {
+        foreach (['', '../x', 'NOLV-8F9/status', str_repeat('A', 65), "NOLV-8F9-08K-WGD\n"] as $paymentId) {
             try {
                 $this->client()->getPaymentStatus(self::credentials(), $paymentId);
                 self::fail('Expected an exception.');

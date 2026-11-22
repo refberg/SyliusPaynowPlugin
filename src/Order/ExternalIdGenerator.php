@@ -8,7 +8,9 @@ use InvalidArgumentException;
 use Sylius\Component\Core\Model\OrderInterface;
 use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
+use function is_int;
 use function is_scalar;
+use function is_string;
 use function mb_substr;
 use function preg_match;
 use function preg_replace;
@@ -25,7 +27,7 @@ use function substr;
  */
 final readonly class ExternalIdGenerator implements ExternalIdGeneratorInterface
 {
-    private const PATTERN = '/-(\d{1,18})-([0-9a-f]{12})$/';
+    private const PATTERN = '/-(\d{1,18})-([0-9a-f]{12})$/D';
 
     public function generate(PaymentInterface $payment, PaymentRequestInterface $paymentRequest): string
     {
@@ -33,6 +35,9 @@ final readonly class ExternalIdGenerator implements ExternalIdGeneratorInterface
         $hash = $paymentRequest->getId();
         if (!is_scalar($paymentId) || '' === (string) $paymentId || null === $hash) {
             throw new InvalidArgumentException('Payment and payment request must be persisted before creating a Paynow payment.');
+        }
+        if (!is_int($paymentId) && (!is_string($paymentId) || 1 !== preg_match('/^\d{1,18}$/D', $paymentId))) {
+            throw new InvalidArgumentException('Paynow payments need a numeric payment ID.');
         }
 
         $order = $payment->getOrder();

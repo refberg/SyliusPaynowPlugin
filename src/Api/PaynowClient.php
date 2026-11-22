@@ -38,7 +38,7 @@ use const JSON_UNESCAPED_SLASHES;
  */
 final readonly class PaynowClient implements PaynowClientInterface
 {
-    private const PAYMENT_ID_PATTERN = '/^[A-Za-z0-9-]{1,64}$/';
+    private const PAYMENT_ID_PATTERN = '/^[A-Za-z0-9-]{1,64}$/D';
 
     private const ERROR_TYPE_PATTERN = '/^[A-Z0-9_]{1,64}$/D';
 

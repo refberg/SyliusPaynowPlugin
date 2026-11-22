@@ -7,6 +7,8 @@ namespace Tests\Refberg\SyliusPaynowPlugin\Unit\DependencyInjection;
 use PHPUnit\Framework\TestCase;
 use Refberg\SyliusPaynowPlugin\Api\PaynowClient;
 use Refberg\SyliusPaynowPlugin\Api\PaynowClientInterface;
+use Refberg\SyliusPaynowPlugin\Command\CapturePaymentRequest;
+use Refberg\SyliusPaynowPlugin\CommandHandler\CapturePaymentRequestHandler;
 use Refberg\SyliusPaynowPlugin\Config\CredentialsResolverInterface;
 use Refberg\SyliusPaynowPlugin\DependencyInjection\RefbergSyliusPaynowExtension;
 use Refberg\SyliusPaynowPlugin\Form\Type\PaynowGatewayConfigurationType;
@@ -14,6 +16,8 @@ use Refberg\SyliusPaynowPlugin\Order\ExternalIdGenerator;
 use Refberg\SyliusPaynowPlugin\Order\ExternalIdGeneratorInterface;
 use Refberg\SyliusPaynowPlugin\Order\PaymentRequestBodyFactory;
 use Refberg\SyliusPaynowPlugin\Order\PaymentRequestBodyFactoryInterface;
+use Refberg\SyliusPaynowPlugin\OrderPay\CaptureHttpResponseProvider;
+use Refberg\SyliusPaynowPlugin\Payment\PaymentLockerInterface;
 use Refberg\SyliusPaynowPlugin\Signature\SignatureVerifierInterface;
 use Sylius\Bundle\ShopBundle\SyliusShopBundle;
 use Sylius\TwigHooks\DependencyInjection\SyliusTwigHooksExtension;
@@ -28,7 +32,7 @@ final class RefbergSyliusPaynowExtensionTest extends TestCase
 
         (new RefbergSyliusPaynowExtension())->load([], $container);
 
-        foreach ([CredentialsResolverInterface::class, SignatureVerifierInterface::class, PaynowClientInterface::class, ExternalIdGeneratorInterface::class, PaymentRequestBodyFactoryInterface::class] as $id) {
+        foreach ([CredentialsResolverInterface::class, SignatureVerifierInterface::class, PaynowClientInterface::class, ExternalIdGeneratorInterface::class, PaymentRequestBodyFactoryInterface::class, PaymentLockerInterface::class] as $id) {
             self::assertTrue($container->hasDefinition($id), $id);
             self::assertFalse($container->getDefinition($id)->isPublic(), $id);
         }
@@ -73,6 +77,27 @@ final class RefbergSyliusPaynowExtensionTest extends TestCase
             new Reference('sylius_shop.provider.order_pay.after_pay_url'),
             $container->getDefinition(PaymentRequestBodyFactoryInterface::class)->getArgument(0),
         );
+    }
+
+    public function test_capture_is_handled_on_the_payment_request_bus_for_the_paynow_gateway(): void
+    {
+        $container = self::container();
+
+        (new RefbergSyliusPaynowExtension())->load([], $container);
+
+        $handler = $container->getDefinition(CapturePaymentRequestHandler::class);
+        self::assertSame([['bus' => 'sylius.payment_request.command_bus']], $handler->getTag('messenger.message_handler'));
+        self::assertSame([['channel' => 'paynow']], $handler->getTag('monolog.logger'));
+
+        foreach (['refberg_paynow.command_provider' => 'sylius.payment_request.command_provider', 'refberg_paynow.http_response_provider' => 'sylius.payment_request.provider.http_response'] as $id => $tag) {
+            self::assertSame([['gateway_factory' => 'refberg_paynow']], $container->getDefinition($id)->getTag($tag), $id);
+        }
+
+        $actions = [['action' => 'capture'], ['action' => 'authorize']];
+        $commandProvider = $container->getDefinition('refberg_paynow.command_provider.capture');
+        self::assertSame([CapturePaymentRequest::class], $commandProvider->getArguments());
+        self::assertSame($actions, $commandProvider->getTag('refberg_paynow.command_provider'));
+        self::assertSame($actions, $container->getDefinition(CaptureHttpResponseProvider::class)->getTag('refberg_paynow.http_response_provider'));
     }
 
     public function test_gateway_configuration_type_is_registered_for_the_paynow_gateway(): void

@@ -4,26 +4,38 @@ declare(strict_types=1);
 
 namespace Tests\Refberg\SyliusPaynowPlugin\Integration;
 
+use DateTime;
 use Doctrine\Common\DataFixtures\Purger\ORMPurger;
 use Doctrine\ORM\EntityManagerInterface;
+use Refberg\SyliusPaynowPlugin\Payment\PaymentDetails;
 use Refberg\SyliusPaynowPlugin\PaynowGateway;
 use Sylius\Bundle\PayumBundle\Model\GatewayConfig;
+use Sylius\Component\Core\Model\ChannelInterface;
+use Sylius\Component\Core\Model\CustomerInterface;
+use Sylius\Component\Core\Model\OrderInterface;
+use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Core\Model\PaymentMethodInterface;
+use Sylius\Component\Currency\Model\CurrencyInterface;
+use Sylius\Component\Locale\Model\LocaleInterface;
 use Sylius\Component\Payment\Model\GatewayConfigInterface;
 use Sylius\Resource\Factory\FactoryInterface;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
+use Symfony\Component\HttpFoundation\Response;
+use Tests\Refberg\SyliusPaynowPlugin\Support\FakePaynow;
 use function strtolower;
 
 abstract class IntegrationTestCase extends WebTestCase
 {
     protected const METHOD_CODE = 'PAYNOW';
 
-    protected const API_KEY = 'test-api-key';
+    protected const API_KEY = FakePaynow::API_KEY;
 
-    protected const SIGNATURE_KEY = 'test-signature-key';
+    protected const SIGNATURE_KEY = FakePaynow::SIGNATURE_KEY;
 
     protected KernelBrowser $client;
+
+    protected FakePaynow $paynow;
 
     protected function setUp(): void
     {
@@ -31,6 +43,8 @@ abstract class IntegrationTestCase extends WebTestCase
 
         $this->client = static::createClient();
         $this->client->disableReboot();
+
+        $this->paynow = self::service(FakePaynow::class, FakePaynow::class);
 
         $connection = $this->em()->getConnection();
         $connection->executeStatement('SET FOREIGN_KEY_CHECKS = 0');
@@ -41,6 +55,68 @@ abstract class IntegrationTestCase extends WebTestCase
     protected function em(): EntityManagerInterface
     {
         return self::service(EntityManagerInterface::class, 'doctrine.orm.entity_manager');
+    }
+
+    /**
+     * Creates a placed order (checkout completed) with one Paynow payment of 15.00 PLN awaiting payment.
+     */
+    protected function createPlacedOrder(int $amount = 1500): PaymentInterface
+    {
+        $locale = $this->factory('locale')->createNew();
+        self::assertInstanceOf(LocaleInterface::class, $locale);
+        $locale->setCode('en_US');
+
+        $currency = $this->factory('currency')->createNew();
+        self::assertInstanceOf(CurrencyInterface::class, $currency);
+        $currency->setCode('PLN');
+
+        $channel = $this->factory('channel')->createNew();
+        self::assertInstanceOf(ChannelInterface::class, $channel);
+        $channel->setCode('WEB');
+        $channel->setName('Web');
+        $channel->setEnabled(true);
+        $channel->setBaseCurrency($currency);
+        $channel->addCurrency($currency);
+        $channel->setDefaultLocale($locale);
+        $channel->addLocale($locale);
+        $channel->setTaxCalculationStrategy('order_items_based');
+
+        $method = $this->createPaynowMethod(self::METHOD_CODE);
+        $method->addChannel($channel);
+
+        $customer = $this->factory('customer')->createNew();
+        self::assertInstanceOf(CustomerInterface::class, $customer);
+        $customer->setEmail('buyer@example.com');
+
+        $order = $this->factory('order')->createNew();
+        self::assertInstanceOf(OrderInterface::class, $order);
+        $order->setChannel($channel);
+        $order->setCurrencyCode('PLN');
+        $order->setLocaleCode('en_US');
+        $order->setCustomer($customer);
+        $order->setNumber('000000001');
+        $order->setTokenValue('order-token');
+        $order->setCheckoutState('completed');
+        $order->setState('new');
+        $order->setPaymentState('awaiting_payment');
+        $order->setCustomerIp('10.0.0.1');
+        $order->setCheckoutCompletedAt(new DateTime());
+
+        $payment = $this->factory('payment')->createNew();
+        self::assertInstanceOf(PaymentInterface::class, $payment);
+        $payment->setMethod($method);
+        $payment->setAmount($amount);
+        $payment->setCurrencyCode('PLN');
+        $payment->setState('new');
+        $order->addPayment($payment);
+
+        $em = $this->em();
+        foreach ([$locale, $currency, $channel, $customer, $order, $payment] as $entity) {
+            $em->persist($entity);
+        }
+        $em->flush();
+
+        return $payment;
     }
 
     /**
@@ -74,6 +150,36 @@ abstract class IntegrationTestCase extends WebTestCase
         $this->em()->persist($method);
 
         return $method;
+    }
+
+    /**
+     * Goes through the shop "pay" flow and returns the URL of the Paynow paywall.
+     */
+    protected function payInShop(): string
+    {
+        $this->client->request('GET', '/en_US/order/order-token/pay');
+        $response = $this->client->getResponse();
+        self::assertTrue($response->isRedirect(), (string) $response->getContent());
+
+        $this->client->request('GET', (string) $response->headers->get('Location'));
+        $response = $this->client->getResponse();
+        self::assertSame(Response::HTTP_SEE_OTHER, $response->getStatusCode(), (string) $response->getContent());
+
+        return (string) $response->headers->get('Location');
+    }
+
+    protected function reloadPayment(PaymentInterface $payment): PaymentInterface
+    {
+        $this->em()->clear();
+        $reloaded = $this->em()->find($payment::class, $payment->getId());
+        self::assertInstanceOf(PaymentInterface::class, $reloaded);
+
+        return $reloaded;
+    }
+
+    protected function details(PaymentInterface $payment): PaymentDetails
+    {
+        return PaymentDetails::of($this->reloadPayment($payment));
     }
 
     /**

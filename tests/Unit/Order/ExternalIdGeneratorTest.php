@@ -49,6 +49,7 @@ final class ExternalIdGeneratorTest extends TestCase
     #[TestWith(['order-1-3F2504E04F89'])]
     #[TestWith(['order-1-3f2504e04f89-suffix'])]
     #[TestWith(['order-1234567890123456789-3f2504e04f89'])]
+    #[TestWith(["order-1-3f2504e04f89\n"])]
     public function test_foreign_external_ids_have_no_payment_id(string $externalId): void
     {
         self::assertNull((new ExternalIdGenerator())->extractPaymentId($externalId));
@@ -70,15 +71,37 @@ final class ExternalIdGeneratorTest extends TestCase
         }
     }
 
-    private static function payment(int $id, string $number): Payment
+    public function test_numeric_string_payment_id_is_accepted(): void
+    {
+        $externalId = (new ExternalIdGenerator())->generate(self::payment('42', 'SO1'), self::request('3f2504e0-4f89-11d3-9a0c-0305e82c3301'));
+
+        self::assertSame('SO1-42-3f2504e04f89', $externalId);
+    }
+
+    #[TestWith(['abc'])]
+    #[TestWith(['42x'])]
+    #[TestWith(["42\n"])]
+    #[TestWith(['-42'])]
+    #[TestWith(['1234567890123456789'])]
+    #[TestWith([4.2])]
+    #[TestWith([true])]
+    public function test_payment_id_other_than_an_integer_or_up_to_18_digits_is_rejected(string|float|bool $id): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Paynow payments need a numeric payment ID.');
+
+        (new ExternalIdGenerator())->generate(self::payment($id, 'SO1'), self::request('3f2504e0-4f89-11d3-9a0c-0305e82c3301'));
+    }
+
+    private static function payment(int|string|float|bool $id, string $number): Payment
     {
         $payment = new class($id) extends Payment {
-            public function __construct(private readonly int $fixedId)
+            public function __construct(private readonly int|string|float|bool $fixedId)
             {
                 parent::__construct();
             }
 
-            public function getId(): int
+            public function getId(): int|string|float|bool
             {
                 return $this->fixedId;
             }

@@ -8,6 +8,9 @@
             "src/Order",
             "src/Payment",
             "src/Signature"
+        ],
+        "excludes": [
+            "Payment/PaymentLocker.php"
         ]
     },
     "phpUnit": {

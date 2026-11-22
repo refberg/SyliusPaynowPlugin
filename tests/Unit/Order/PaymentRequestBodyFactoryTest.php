@@ -73,6 +73,8 @@ final class PaymentRequestBodyFactoryTest extends TestCase
     #[TestWith(['/relative'])]
     #[TestWith(['ftp://shop.example/'])]
     #[TestWith([['https://app.example/return']])]
+    #[TestWith(['https://app.example/re turn'])]
+    #[TestWith(["http://app.example/return\n"])]
     public function test_continue_url_must_be_an_absolute_http_url(mixed $url): void
     {
         [$request, $payment] = self::payment();

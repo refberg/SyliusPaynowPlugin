@@ -6,6 +6,9 @@ namespace Symfony\Component\DependencyInjection\Loader\Configurator;
 
 use Refberg\SyliusPaynowPlugin\Api\PaynowClient;
 use Refberg\SyliusPaynowPlugin\Api\PaynowClientInterface;
+use Refberg\SyliusPaynowPlugin\Command\CapturePaymentRequest;
+use Refberg\SyliusPaynowPlugin\CommandHandler\CapturePaymentRequestHandler;
+use Refberg\SyliusPaynowPlugin\CommandProvider\PaymentRequestCommandProvider;
 use Refberg\SyliusPaynowPlugin\Config\CredentialsResolver;
 use Refberg\SyliusPaynowPlugin\Config\CredentialsResolverInterface;
 use Refberg\SyliusPaynowPlugin\Form\Type\PaynowGatewayConfigurationType;
@@ -13,15 +16,24 @@ use Refberg\SyliusPaynowPlugin\Order\ExternalIdGenerator;
 use Refberg\SyliusPaynowPlugin\Order\ExternalIdGeneratorInterface;
 use Refberg\SyliusPaynowPlugin\Order\PaymentRequestBodyFactory;
 use Refberg\SyliusPaynowPlugin\Order\PaymentRequestBodyFactoryInterface;
+use Refberg\SyliusPaynowPlugin\OrderPay\CaptureHttpResponseProvider;
+use Refberg\SyliusPaynowPlugin\Payment\PaymentLocker;
+use Refberg\SyliusPaynowPlugin\Payment\PaymentLockerInterface;
 use Refberg\SyliusPaynowPlugin\PaynowGateway;
 use Refberg\SyliusPaynowPlugin\Signature\SignatureVerifier;
 use Refberg\SyliusPaynowPlugin\Signature\SignatureVerifierInterface;
+use Sylius\Bundle\PaymentBundle\CommandProvider\ActionsCommandProvider;
+use Sylius\Bundle\PaymentBundle\Provider\ActionsHttpResponseProvider;
+use Sylius\Component\Payment\Model\PaymentRequestInterface;
 
 return static function (ContainerConfigurator $container): void {
     $container->parameters()->set('refberg_paynow.http_timeout', 15.0);
 
     $services = $container->services();
     $services->defaults()->private();
+
+    $logger = service('logger')->ignoreOnInvalid();
+    $channel = ['channel' => 'paynow'];
 
     // Configuration and Paynow API
     $services->set(CredentialsResolverInterface::class, CredentialsResolver::class);
@@ -34,18 +46,65 @@ return static function (ContainerConfigurator $container): void {
         ->args([
             service('refberg_paynow.http_client'),
             service(SignatureVerifierInterface::class),
-            service('logger')->ignoreOnInvalid(),
+            $logger,
             param('refberg_paynow.http_timeout'),
         ])
-        ->tag('monolog.logger', ['channel' => 'paynow']);
+        ->tag('monolog.logger', $channel);
 
     // Payments
     $services->set(ExternalIdGeneratorInterface::class, ExternalIdGenerator::class);
     $services->set(PaymentRequestBodyFactoryInterface::class, PaymentRequestBodyFactory::class)
         ->args([null]);
 
+    $services->set(PaymentLockerInterface::class, PaymentLocker::class)
+        ->args([service('doctrine.orm.entity_manager')]);
+
     // Admin: gateway configuration form
     $services->set(PaynowGatewayConfigurationType::class)
         ->tag('sylius.gateway_configuration_type', ['type' => PaynowGateway::FACTORY_NAME, 'label' => 'refberg_paynow.gateway_factory.refberg_paynow'])
         ->tag('form.type');
+
+    // Payment request commands
+    $services->set('refberg_paynow.command_provider', ActionsCommandProvider::class)
+        ->args([tagged_locator('refberg_paynow.command_provider', indexAttribute: 'action')])
+        ->tag('sylius.payment_request.command_provider', ['gateway_factory' => PaynowGateway::FACTORY_NAME]);
+
+    $commands = [
+        'capture' => [CapturePaymentRequest::class, [PaymentRequestInterface::ACTION_CAPTURE, PaymentRequestInterface::ACTION_AUTHORIZE]],
+    ];
+    foreach ($commands as $name => [$commandClass, $actions]) {
+        $definition = $services->set('refberg_paynow.command_provider.' . $name, PaymentRequestCommandProvider::class)
+            ->args([$commandClass]);
+        foreach ($actions as $action) {
+            $definition->tag('refberg_paynow.command_provider', ['action' => $action]);
+        }
+    }
+
+    $handlerDefaults = [
+        service('sylius.provider.payment_request'),
+        service(CredentialsResolverInterface::class),
+    ];
+    $handlers = [
+        CapturePaymentRequestHandler::class => [
+            service(PaynowClientInterface::class),
+            service(PaymentRequestBodyFactoryInterface::class),
+            service(ExternalIdGeneratorInterface::class),
+            service(PaymentLockerInterface::class),
+        ],
+    ];
+    foreach ($handlers as $class => $arguments) {
+        $services->set($class)
+            ->args([...$handlerDefaults, ...$arguments, service('sylius_abstraction.state_machine'), $logger])
+            ->tag('messenger.message_handler', ['bus' => 'sylius.payment_request.command_bus'])
+            ->tag('monolog.logger', $channel);
+    }
+
+    // HTTP responses (shop pay page)
+    $services->set('refberg_paynow.http_response_provider', ActionsHttpResponseProvider::class)
+        ->args([tagged_locator('refberg_paynow.http_response_provider', indexAttribute: 'action')])
+        ->tag('sylius.payment_request.provider.http_response', ['gateway_factory' => PaynowGateway::FACTORY_NAME]);
+
+    $services->set(CaptureHttpResponseProvider::class)
+        ->tag('refberg_paynow.http_response_provider', ['action' => PaymentRequestInterface::ACTION_CAPTURE])
+        ->tag('refberg_paynow.http_response_provider', ['action' => PaymentRequestInterface::ACTION_AUTHORIZE]);
 };
