@@ -28,10 +28,17 @@ Wyłącz w panelu Paynow ponawianie odrzuconych lub nieudanych płatności: pono
 której plugin nie wiąże z zamówieniem.
 
 Notyfikacje z brakującym lub niepoprawnym nagłówkiem `Signature` albo niepoprawnym body dostają HTTP 400 i nie są
-zapisywane. Notyfikacje, do których nie pasuje żadna płatność, dostają HTTP 404. Gdy API Paynow jest niedostępne albo
-metoda płatności nie ma danych dostępowych, endpoint odpowiada HTTP 5xx, a płatność kończy późniejsza notyfikacja.
-Działa to tylko przy synchronicznym transporcie payment requestów (`sync://`): przy asynchronicznym endpoint odpowiada
-przed obsługą notyfikacji.
+zapisywane. Notyfikacje, do których nie pasuje żadna płatność, dostają HTTP 404. Gdy metoda płatności nie ma danych
+dostępowych, endpoint odpowiada HTTP 503 przy każdym transporcie, a płatność kończy notyfikacja doręczona po
+uzupełnieniu danych dostępowych w panelu admina. Gdy API Paynow jest niedostępne, zwraca błąd przejściowy (HTTP 5xx,
+408 lub 429) albo nieczytelną odpowiedź, albo odrzuca dane dostępowe pluginu (HTTP 401/403), endpoint odpowiada
+HTTP 5xx, a płatność kończy późniejsza notyfikacja. Działa to tylko przy synchronicznym transporcie payment requestów
+(`sync://`). Przy asynchronicznym transporcie (`SYLIUS_MESSENGER_TRANSPORT_PAYMENT_REQUEST_DSN` inny niż `sync://`)
+takie notyfikacje dostają HTTP 200, więc Paynow ich nie ponawia. Messenger ponawia je zgodnie z `retry_strategy`
+transportu `payment_request`, a potem wysyła wiadomość do transportu błędów `payment_request_failed`. Domyślnie jest to
+`sync://` (`SYLIUS_MESSENGER_TRANSPORT_PAYMENT_REQUEST_FAILED_DSN`), który obsługuje wiadomość jeszcze raz zamiast ją
+zachować; ustaw trwały transport, żeby nieudane wiadomości zostawały, i ponawiaj je poleceniem
+`messenger:failed:retry --transport=payment_request_failed`.
 
 ## Wymagania
 

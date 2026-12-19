@@ -29,10 +29,17 @@ Disable the retrying of rejected or failed payments in the Paynow panel: a retry
 the plugin does not link to the order.
 
 Notifications with a missing or invalid `Signature` header or an invalid body get HTTP 400 and are not stored.
-Notifications that match no payment get HTTP 404. When the Paynow API cannot be reached or the payment method has no
-credentials, the endpoint answers with HTTP 5xx, and a later notification completes the payment. This works only with a
-synchronous payment request transport (`sync://`): with an asynchronous transport the endpoint answers before the
-notification is handled.
+Notifications that match no payment get HTTP 404. When the payment method has no credentials, the endpoint answers
+with HTTP 503 with any transport, and a notification delivered after the credentials are set in the admin panel
+completes the payment. When the Paynow API cannot be reached, answers with a temporary error (HTTP 5xx, 408 or 429)
+or an unreadable response, or rejects the plugin credentials (HTTP 401/403), the endpoint answers with HTTP 5xx,
+and a later notification completes the payment. This works only with a synchronous payment request transport
+(`sync://`). With an asynchronous transport (`SYLIUS_MESSENGER_TRANSPORT_PAYMENT_REQUEST_DSN` other than `sync://`)
+these notifications get HTTP 200, so Paynow does not retry them. Messenger retries them according to the
+`retry_strategy` of the `payment_request` transport, and then sends the message to the `payment_request_failed`
+failure transport. That transport is `sync://` by default (`SYLIUS_MESSENGER_TRANSPORT_PAYMENT_REQUEST_FAILED_DSN`),
+which handles the message once more instead of keeping it; set it to a persistent transport to keep failed messages,
+then retry them with `messenger:failed:retry --transport=payment_request_failed`.
 
 ## Requirements
 
