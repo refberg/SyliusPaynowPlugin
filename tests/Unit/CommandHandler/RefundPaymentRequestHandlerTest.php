@@ -9,6 +9,7 @@ use PHPUnit\Framework\TestCase;
 use Refberg\SyliusPaynowPlugin\Api\Exception\PaynowApiException;
 use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
 use Refberg\SyliusPaynowPlugin\Api\Model\RefundStatus;
+use Refberg\SyliusPaynowPlugin\Api\PaynowClient;
 use Refberg\SyliusPaynowPlugin\Api\PaynowClientInterface;
 use Refberg\SyliusPaynowPlugin\Command\RefundPaymentRequest;
 use Refberg\SyliusPaynowPlugin\CommandHandler\RefundPaymentRequestHandler;
@@ -17,6 +18,7 @@ use Refberg\SyliusPaynowPlugin\Config\PaynowCredentials;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentDetails;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentLockerInterface;
 use Refberg\SyliusPaynowPlugin\PaynowGateway;
+use Refberg\SyliusPaynowPlugin\Signature\SignatureVerifier;
 use Sylius\Bundle\PaymentBundle\Provider\PaymentRequestProviderInterface;
 use Sylius\Bundle\PayumBundle\Model\GatewayConfig;
 use Sylius\Component\Core\Model\Payment;
@@ -24,6 +26,7 @@ use Sylius\Component\Core\Model\PaymentMethod;
 use Sylius\Component\Payment\Model\PaymentInterface;
 use Sylius\Component\Payment\Model\PaymentRequest;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
+use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 use Tests\Refberg\SyliusPaynowPlugin\Support\FakePaynow;
 use Tests\Refberg\SyliusPaynowPlugin\Support\MemoryLogger;
@@ -178,6 +181,18 @@ final class RefundPaymentRequestHandlerTest extends TestCase
         self::assertSame([], PaymentDetails::of($payment)->refunds());
     }
 
+    public function test_request_without_an_id_fails_without_calling_paynow(): void
+    {
+        $paynow = new FakePaynow();
+
+        [$payment, $request] = $this->handle(new PaynowClient(new MockHttpClient($paynow, 'https://' . FakePaynow::HOST), new SignatureVerifier()), withRequestId: false);
+
+        self::assertSame([], $paynow->requests());
+        self::assertSame(PaymentRequestInterface::STATE_FAILED, $request->getState());
+        self::assertSame(['error' => 'Paynow idempotency key must have 1 to 45 characters.'], $request->getResponseData());
+        self::assertSame([], PaymentDetails::of($payment)->refunds());
+    }
+
     /**
      * @param array<string, string>|null $config
      *
@@ -195,6 +210,7 @@ final class RefundPaymentRequestHandlerTest extends TestCase
         int $paynowAmount = 1500,
         string $paynowCurrency = 'PLN',
         ?string $externalId = 'order-42-3f2504e04f89',
+        bool $withRequestId = true,
     ): array {
         $method = self::paynowMethod($config);
         $payment = new class() extends Payment {
@@ -223,12 +239,12 @@ final class RefundPaymentRequestHandlerTest extends TestCase
             ]]);
         }
 
-        $request = new class($payment, $method) extends PaymentRequest {
+        $request = $withRequestId ? new class($payment, $method) extends PaymentRequest {
             public function getId(): string
             {
                 return '3f2504e0-4f89-11d3-9a0c-0305e82c3301';
             }
-        };
+        } : new PaymentRequest($payment, $method);
         $request->setAction(PaymentRequestInterface::ACTION_REFUND);
         $request->setState($requestState);
 
