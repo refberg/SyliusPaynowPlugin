@@ -252,6 +252,74 @@ final class PaynowClientTest extends TestCase
         self::assertSame([], $this->paynow->requests());
     }
 
+    public function test_expire_payment_sends_the_signed_patch_for_this_payment_only(): void
+    {
+        $client = $this->client();
+        $paymentId = $client->createPayment(self::credentials(), self::payment(), self::IDEMPOTENCY_KEY)->paymentId;
+
+        $client->expirePayment(self::credentials(), $paymentId);
+
+        self::assertSame(PaymentStatus::STATUS_EXPIRED, $this->paynow->payment($paymentId)['status']);
+        $request = $this->paynow->requests('PATCH')[0];
+        self::assertSame('/v3/payments/' . $paymentId . '/expire', $request['path']);
+        self::assertSame('{"expireRecoveredPayments":false}', $request['body']);
+        self::assertSame('application/json', $request['headers']['content-type']);
+        self::assertMatchesRegularExpression('/^[0-9a-f]{32}$/', $request['headers']['idempotency-key']);
+        self::assertSame(FakePaynow::sign($request['headers']['idempotency-key'], $request['body']), $request['headers']['signature']);
+        self::assertSame(['payment_id' => $paymentId], $this->logger->records[1]['context']);
+    }
+
+    public function test_expire_payment_rejected_by_paynow_keeps_the_error_type(): void
+    {
+        $client = $this->client();
+        $paymentId = $client->createPayment(self::credentials(), self::payment(), self::IDEMPOTENCY_KEY)->paymentId;
+        $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_CONFIRMED);
+
+        try {
+            $client->expirePayment(self::credentials(), $paymentId);
+            self::fail('Expected an exception.');
+        } catch (PaynowApiException $exception) {
+            self::assertSame(400, $exception->getHttpStatusCode());
+            self::assertSame('VALIDATION_ERROR', $exception->getErrorType());
+            self::assertSame('Expiring Paynow payment failed (HTTP 400: VALIDATION_ERROR).', $exception->getMessage());
+        }
+
+        self::assertSame(PaymentStatus::STATUS_CONFIRMED, $this->paynow->payment($paymentId)['status']);
+        self::assertSame([
+            'http_status' => 400,
+            'paynow_error' => 'VALIDATION_ERROR',
+            'payment_id' => $paymentId,
+            'method' => 'PATCH',
+            'path' => '/v3/payments/' . $paymentId . '/expire',
+        ], $this->logger->records[1]['context']);
+    }
+
+    public function test_expire_payment_server_error_is_transient(): void
+    {
+        $this->paynow->failNextRequest(503);
+
+        try {
+            $this->client()->expirePayment(self::credentials(), 'NOLV-8F9-08K-WGD');
+            self::fail('Expected an exception.');
+        } catch (PaynowApiException $exception) {
+            self::assertTrue($exception->isTransient());
+        }
+    }
+
+    public function test_expire_payment_with_an_invalid_payment_id_does_not_call_paynow(): void
+    {
+        foreach (['', '../x', 'NOLV-8F9/status', str_repeat('A', 65), "NOLV-8F9-08K-WGD\n"] as $paymentId) {
+            try {
+                $this->client()->expirePayment(self::credentials(), $paymentId);
+                self::fail('Expected an exception.');
+            } catch (PaynowApiException $exception) {
+                self::assertSame(0, $exception->getHttpStatusCode());
+            }
+        }
+
+        self::assertSame([], $this->paynow->requests());
+    }
+
     public function test_credentials_that_cannot_be_signed_are_rejected_without_calling_paynow(): void
     {
         $this->expectException(PaynowApiException::class);

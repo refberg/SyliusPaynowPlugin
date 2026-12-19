@@ -15,6 +15,7 @@ use Refberg\SyliusPaynowPlugin\CommandHandler\NotifyPaymentRequestHandler;
 use Refberg\SyliusPaynowPlugin\CommandHandler\StatusPaymentRequestHandler;
 use Refberg\SyliusPaynowPlugin\Config\CredentialsResolverInterface;
 use Refberg\SyliusPaynowPlugin\DependencyInjection\RefbergSyliusPaynowExtension;
+use Refberg\SyliusPaynowPlugin\EventListener\CaptureCancelledListener;
 use Refberg\SyliusPaynowPlugin\Form\Type\PaynowGatewayConfigurationType;
 use Refberg\SyliusPaynowPlugin\Notification\NotificationParser;
 use Refberg\SyliusPaynowPlugin\Notification\NotificationParserInterface;
@@ -179,6 +180,23 @@ final class RefbergSyliusPaynowExtensionTest extends TestCase
         $responseProvider = $container->getDefinition(NotifyResponseProvider::class);
         self::assertSame(['sylius.provider.payment_request.notify_response', null, 0], $responseProvider->getDecoratedService());
         self::assertEquals([new Reference('.inner'), new Reference(CredentialsResolverInterface::class)], $responseProvider->getArguments());
+    }
+
+    public function test_cancelled_capture_listener_expires_the_paynow_payment_and_logs_to_the_paynow_channel(): void
+    {
+        $container = self::container();
+
+        (new RefbergSyliusPaynowExtension())->load([], $container);
+
+        $listener = $container->getDefinition('refberg_paynow.listener.capture_cancelled');
+        self::assertSame(CaptureCancelledListener::class, $listener->getClass());
+        self::assertEquals([
+            new Reference(CredentialsResolverInterface::class),
+            new Reference(PaynowClientInterface::class),
+            new Reference('logger', ContainerBuilder::IGNORE_ON_INVALID_REFERENCE),
+        ], $listener->getArguments());
+        self::assertSame([['event' => 'workflow.sylius_payment_request.completed.cancel']], $listener->getTag('kernel.event_listener'));
+        self::assertSame([['channel' => 'paynow']], $listener->getTag('monolog.logger'));
     }
 
     public function test_gateway_configuration_type_is_registered_for_the_paynow_gateway(): void

@@ -387,6 +387,7 @@ final class ShopPaymentFlowTest extends IntegrationTestCase
         $payment = $this->reloadPayment($payment);
         $payment->setMethod($this->createBankTransferMethod($payment));
         $this->em()->flush();
+        self::assertCount(1, $this->paynow->requests('PATCH'));
 
         $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_PENDING);
         if ('notification' === $checkedBy) {
@@ -399,6 +400,84 @@ final class ShopPaymentFlowTest extends IntegrationTestCase
         self::assertSame('new', $payment->getState());
         self::assertSame('BANK_TRANSFER', $payment->getMethod()?->getCode());
         self::assertSame([], PaymentDetails::of($payment)->warnings());
+    }
+
+    public function test_switching_payment_method_asks_paynow_to_expire_the_new_payment_without_recording_it(): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        [$paymentId] = $this->paynow->paymentIds();
+
+        $payment = $this->reloadPayment($payment);
+        $payment->setMethod($this->createBankTransferMethod($payment));
+        $this->em()->flush();
+
+        $expires = $this->paynow->requests('PATCH');
+        self::assertCount(1, $expires);
+        self::assertSame('/v3/payments/' . $paymentId . '/expire', $expires[0]['path']);
+        self::assertSame(PaymentStatus::STATUS_EXPIRED, $this->paynow->payment($paymentId)['status']);
+        self::assertSame(PaymentStatus::STATUS_NEW, $this->details($payment)->getStatus($paymentId));
+        self::assertSame(PaymentRequestInterface::STATE_CANCELLED, $this->paymentRequests(PaymentRequestInterface::ACTION_CAPTURE)[0]->getState());
+        self::assertSame('new', $this->reloadPayment($payment)->getState());
+    }
+
+    public function test_paynow_error_while_expiring_the_payment_does_not_block_the_payment_method_switch(): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        [$paymentId] = $this->paynow->paymentIds();
+        $captureResponse = $this->paymentRequests(PaymentRequestInterface::ACTION_CAPTURE)[0]->getResponseData();
+        $this->paynow->failNextRequest(503, pathPattern: '#/expire$#');
+
+        $payment = $this->reloadPayment($payment);
+        $payment->setMethod($this->createBankTransferMethod($payment));
+        $this->em()->flush();
+
+        self::assertCount(1, $this->paynow->requests('PATCH'));
+        $payment = $this->reloadPayment($payment);
+        self::assertSame('BANK_TRANSFER', $payment->getMethod()?->getCode());
+        self::assertSame('new', $payment->getState());
+        self::assertSame(PaymentStatus::STATUS_NEW, PaymentDetails::of($payment)->getStatus($paymentId));
+        $capture = $this->paymentRequests(PaymentRequestInterface::ACTION_CAPTURE)[0];
+        self::assertSame(PaymentRequestInterface::STATE_CANCELLED, $capture->getState());
+        self::assertSame($captureResponse, $capture->getResponseData());
+        self::assertSame(PaymentStatus::STATUS_NEW, $this->paynow->payment($paymentId)['status']);
+    }
+
+    public function test_switching_payment_method_expires_a_pending_paynow_payment_too(): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        [$paymentId] = $this->paynow->paymentIds();
+        $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_PENDING);
+        self::assertTrue($this->returnFromPaynow($paymentId)->isRedirect());
+        self::assertSame(PaymentStatus::STATUS_PENDING, $this->details($payment)->getStatus($paymentId));
+
+        $payment = $this->reloadPayment($payment);
+        $payment->setMethod($this->createBankTransferMethod($payment));
+        $this->em()->flush();
+
+        self::assertCount(1, $this->paynow->requests('PATCH'));
+        self::assertSame(PaymentStatus::STATUS_EXPIRED, $this->paynow->payment($paymentId)['status']);
+        self::assertSame('BANK_TRANSFER', $this->reloadPayment($payment)->getMethod()?->getCode());
+    }
+
+    public function test_expired_paynow_payment_after_the_customer_switched_payment_method_keeps_the_payment_new(): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        [$paymentId] = $this->paynow->paymentIds();
+
+        $payment = $this->reloadPayment($payment);
+        $payment->setMethod($this->createBankTransferMethod($payment));
+        $this->em()->flush();
+
+        self::assertSame(Response::HTTP_OK, $this->notifyPayment($paymentId, PaymentStatus::STATUS_EXPIRED)->getStatusCode());
+
+        $payment = $this->reloadPayment($payment);
+        self::assertSame('new', $payment->getState());
+        self::assertSame('BANK_TRANSFER', $payment->getMethod()?->getCode());
+        self::assertSame(PaymentStatus::STATUS_EXPIRED, PaymentDetails::of($payment)->getStatus($paymentId));
     }
 
     public function test_payment_made_in_the_old_paynow_payment_after_switching_to_another_paynow_method_restores_the_paid_method(): void

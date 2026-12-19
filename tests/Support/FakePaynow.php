@@ -16,7 +16,9 @@ use function array_values;
 use function base64_encode;
 use function explode;
 use function hash_hmac;
+use function in_array;
 use function is_array;
+use function is_bool;
 use function is_int;
 use function is_string;
 use function json_decode;
@@ -100,6 +102,7 @@ final class FakePaynow
         return match (true) {
             'POST' === $method && '/v3/payments' === $path => $this->createPayment($body, $idempotencyKey),
             'GET' === $method && 1 === preg_match('#^/v3/payments/([^/]+)/status$#', $path, $matches) => $this->status($matches[1]),
+            'PATCH' === $method && 1 === preg_match('#^/v3/payments/([^/]+)/expire$#', $path, $matches) => $this->expire($matches[1], $body),
             default => self::error(404, 'NOT_FOUND', 'Not found'),
         };
     }
@@ -203,6 +206,31 @@ final class FakePaynow
         }
 
         return self::json(200, ['paymentId' => $paymentId, 'status' => $this->payments[$paymentId]['status']]);
+    }
+
+    /**
+     * The docs list the statuses that can be expired, but not the response: the empty 200 and the 400 for
+     * CONFIRMED or ABANDONED are assumptions to check in the sandbox.
+     */
+    private function expire(string $paymentId, string $body): MockResponse
+    {
+        if (!isset($this->payments[$paymentId])) {
+            return self::error(404, 'NOT_FOUND', 'Payment not found');
+        }
+
+        $data = json_decode($body, true, 16);
+        if (!is_array($data) || !is_bool($data['expireRecoveredPayments'] ?? null)) {
+            return self::error(400, 'VALIDATION_ERROR', 'Field expireRecoveredPayments is required');
+        }
+
+        $status = $this->payments[$paymentId]['status'];
+        if (in_array($status, ['CONFIRMED', 'ABANDONED'], true)) {
+            return self::error(400, 'VALIDATION_ERROR', 'Payment cannot be expired');
+        }
+
+        $this->payments[$paymentId]['status'] = 'EXPIRED';
+
+        return new MockResponse('', ['http_code' => 200]);
     }
 
     private static function error(int $status, string $errorType, string $message): MockResponse

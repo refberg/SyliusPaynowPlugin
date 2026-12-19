@@ -20,6 +20,9 @@
   with HTTP 503.
 - When the customer switched to another payment method after paying in Paynow, the confirmed Paynow payment sets
   the payment method back to the Paynow method that was paid and records the `paid_with_previous_payment_method` warning.
+- When the customer switches to another payment method, the plugin asks Paynow to expire the Paynow payment in `NEW`
+  or `PENDING` status (`PATCH /v3/payments/{paymentId}/expire`), so the customer cannot pay it any more. A Paynow error
+  does not block the switch and is only logged.
 
 ### Changed
 - Requires `sylius/sylius` 2.2.15+ or 2.3.5+, the first versions with the fixes for the Sylius security advisories

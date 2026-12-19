@@ -43,6 +43,15 @@ failure transport. That transport is `sync://` by default (`SYLIUS_MESSENGER_TRA
 which handles the message once more instead of keeping it; set it to a persistent transport to keep failed messages,
 then retry them with `messenger:failed:retry --transport=payment_request_failed`.
 
+## Changing the payment method
+
+When the customer switches to another payment method while the Paynow payment is `NEW` or `PENDING`, Sylius cancels
+the capture payment request and the plugin asks Paynow to expire that payment (`PATCH /v3/payments/{paymentId}/expire`),
+so the customer cannot pay it any more. A Paynow error does not block the switch: it is logged as a warning, so check
+the payment in the Paynow panel. The `EXPIRED` status is recorded only from a notification or a status check.
+If the payment is paid anyway, the plugin sets the payment method back to the Paynow method that was paid
+(see [Notifications](#notifications)).
+
 ## Requirements
 
 - PHP 8.2 or newer

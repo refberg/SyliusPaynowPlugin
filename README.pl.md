@@ -42,6 +42,14 @@ transportu `payment_request`, a potem wysyła wiadomość do transportu błędó
 zachować; ustaw trwały transport, żeby nieudane wiadomości zostawały, i ponawiaj je poleceniem
 `messenger:failed:retry --transport=payment_request_failed`.
 
+## Zmiana metody płatności
+
+Gdy klient zmienia metodę płatności, a płatność Paynow ma status `NEW` lub `PENDING`, Sylius anuluje payment request
+capture, a plugin prosi Paynow o wygaszenie tej płatności (`PATCH /v3/payments/{paymentId}/expire`), żeby klient nie
+mógł jej już opłacić. Błąd Paynow nie blokuje zmiany metody: jest logowany jako ostrzeżenie, więc sprawdź płatność
+w panelu Paynow. Status `EXPIRED` zapisuje dopiero notyfikacja albo odczyt statusu. Jeśli płatność zostanie mimo to
+opłacona, plugin przywraca opłaconą metodę Paynow (zob. [Notyfikacje](#notyfikacje)).
+
 ## Wymagania
 
 - PHP 8.2 lub nowszy

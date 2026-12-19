@@ -46,6 +46,8 @@ final readonly class PaynowClient implements PaynowClientInterface
 
     private const IDEMPOTENCY_KEY_MAX_LENGTH = 45;
 
+    private const EXPIRE_BODY = '{"expireRecoveredPayments":false}';
+
     public function __construct(
         private HttpClientInterface $httpClient,
         private SignatureVerifierInterface $signatureVerifier,
@@ -115,6 +117,21 @@ final readonly class PaynowClient implements PaynowClientInterface
         }
 
         return new PaymentStatus($paymentId, $status);
+    }
+
+    public function expirePayment(PaynowCredentials $credentials, string $paymentId): void
+    {
+        if (1 !== preg_match(self::PAYMENT_ID_PATTERN, $paymentId)) {
+            throw new PaynowApiException('Paynow payment ID is not valid.', 0);
+        }
+
+        $path = '/v3/payments/' . $paymentId . '/expire';
+        [$statusCode, $data] = $this->request($credentials, 'PATCH', $path, bin2hex(random_bytes(16)), self::EXPIRE_BODY);
+        if (!self::isSuccess($statusCode)) {
+            throw $this->apiError('Expiring Paynow payment failed', $statusCode, $data, ['payment_id' => $paymentId, 'method' => 'PATCH', 'path' => $path]);
+        }
+
+        $this->logger->info('Paynow accepted the payment expire request.', ['payment_id' => $paymentId]);
     }
 
     /**
