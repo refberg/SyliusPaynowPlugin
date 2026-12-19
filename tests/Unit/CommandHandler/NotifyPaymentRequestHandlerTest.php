@@ -62,6 +62,9 @@ final class NotifyPaymentRequestHandlerTest extends TestCase
         $payment = self::payment($method, ['P-1', 'P-2']);
         $capture = self::request($payment, $method, PaymentRequestInterface::ACTION_CAPTURE, PaymentRequestInterface::STATE_PROCESSING, 'P-1');
         $otherCapture = self::request($payment, $method, PaymentRequestInterface::ACTION_CAPTURE, PaymentRequestInterface::STATE_PROCESSING, 'P-2');
+        $details = PaymentDetails::of($payment);
+        $details->recordStatus('P-2', PaymentStatus::STATUS_REJECTED);
+        $details->save();
         $notifyRequest = self::notifyRequest($payment, $method, 'P-1');
 
         $this->handle($notifyRequest, [$capture, $otherCapture, $notifyRequest], ['P-1' => PaymentStatus::STATUS_CONFIRMED, 'P-2' => PaymentStatus::STATUS_REJECTED]);
@@ -76,6 +79,8 @@ final class NotifyPaymentRequestHandlerTest extends TestCase
             'result' => PaymentStateApplierInterface::RESULT_COMPLETED,
             'payment_state' => PaymentInterface::STATE_NEW,
         ], $notifyRequest->getResponseData());
+        self::assertSame([], PaymentDetails::of($payment)->warnings());
+        self::assertSame([], $this->logger->records);
     }
 
     public function test_duplicate_notification_gives_the_same_result(): void
@@ -415,6 +420,20 @@ final class NotifyPaymentRequestHandlerTest extends TestCase
         self::assertSame(PaymentRequestInterface::STATE_FAILED, $notifyRequest->getState());
         self::assertSame(['error' => 'Reading Paynow refund status failed (HTTP 404: NOT_FOUND).'], $notifyRequest->getResponseData());
         self::assertSame(RefundStatus::STATUS_PENDING, PaymentDetails::of($payment)->getRefundStatus('R-1'));
+    }
+
+    public function test_completed_payment_without_a_method_gets_the_paid_method(): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::payment($method, ['P-1']);
+        $payment->setMethod(null);
+        $notifyRequest = self::notifyRequest($payment, $method, 'P-1');
+
+        $this->handle($notifyRequest, [$notifyRequest], ['P-1' => PaymentStatus::STATUS_CONFIRMED]);
+
+        self::assertSame($method, $payment->getMethod());
+        self::assertSame([['type' => PaymentDetails::WARNING_PAYMENT_METHOD_CHANGED, 'payment_id' => 'P-1']], PaymentDetails::of($payment)->warnings());
+        self::assertSame(['payment_id' => 42, 'paynow_payment_id' => 'P-1', 'switched_to_method' => null], $this->logger->records[0]['context']);
     }
 
     /**

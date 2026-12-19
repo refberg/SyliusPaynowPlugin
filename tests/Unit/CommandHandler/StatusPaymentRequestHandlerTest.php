@@ -166,6 +166,24 @@ final class StatusPaymentRequestHandlerTest extends TestCase
         }
     }
 
+    public function test_payment_details_are_read_after_the_payment_is_locked(): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::payment($method, []);
+        $statusRequest = self::request($payment, $method, PaymentRequestInterface::ACTION_STATUS, PaymentRequestInterface::STATE_NEW, null);
+        $locker = $this->createMock(PaymentLockerInterface::class);
+        $locker->expects(self::once())->method('lock')->with($payment)->willReturnCallback(static function (PaymentInterface $locked): void {
+            $details = PaymentDetails::of($locked);
+            $details->addPayment('P-1', 'order-42-3f2504e04f89', 1500, 'PLN', PaymentStatus::STATUS_NEW);
+            $details->save();
+        });
+
+        $this->handle($statusRequest, [$statusRequest], ['P-1' => PaymentStatus::STATUS_CONFIRMED], locker: $locker);
+
+        self::assertSame(['P-1'], $this->synchronized);
+        self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $statusRequest->getState());
+    }
+
     public function test_paynow_error_fails_the_status_request_without_touching_capture_requests(): void
     {
         $method = self::paynowMethod();
@@ -224,7 +242,7 @@ final class StatusPaymentRequestHandlerTest extends TestCase
      * @param array<string, string> $paynowStatuses
      * @param array<string, string> $results
      */
-    private function handle(PaymentRequestInterface $statusRequest, ?array $requests, array $paynowStatuses, ?PaynowApiException $exception = null, array $results = []): void
+    private function handle(PaymentRequestInterface $statusRequest, ?array $requests, array $paynowStatuses, ?PaynowApiException $exception = null, array $results = [], ?PaymentLockerInterface $locker = null): void
     {
         $paymentRequestProvider = self::createStub(PaymentRequestProviderInterface::class);
         $paymentRequestProvider->method('provide')->willReturn($statusRequest);
@@ -255,7 +273,7 @@ final class StatusPaymentRequestHandlerTest extends TestCase
             $paymentRequestProvider,
             new CredentialsResolver(),
             $synchronizer,
-            self::createStub(PaymentLockerInterface::class),
+            $locker ?? self::createStub(PaymentLockerInterface::class),
             new PaymentStateMachine(),
             $this->logger,
             $paymentRequestRepository,
