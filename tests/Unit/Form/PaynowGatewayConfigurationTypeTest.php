@@ -136,7 +136,7 @@ final class PaynowGatewayConfigurationTypeTest extends TestCase
     /**
      * @param array<string, string>|null $data
      *
-     * @return FormInterface<array<string, mixed>|null>
+     * @return FormInterface<array<string, mixed>>|FormInterface<array<string, mixed>|null>
      */
     private function adminForm(?array $data): FormInterface
     {
