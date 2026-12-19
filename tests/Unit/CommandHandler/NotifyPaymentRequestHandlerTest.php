@@ -10,6 +10,8 @@ use Refberg\SyliusPaynowPlugin\Api\Exception\PaynowApiException;
 use Refberg\SyliusPaynowPlugin\Api\Exception\PaynowException;
 use Refberg\SyliusPaynowPlugin\Api\Exception\PaynowTransportException;
 use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
+use Refberg\SyliusPaynowPlugin\Api\Model\RefundStatus;
+use Refberg\SyliusPaynowPlugin\Api\PaynowClientInterface;
 use Refberg\SyliusPaynowPlugin\Command\NotifyPaymentRequest;
 use Refberg\SyliusPaynowPlugin\CommandHandler\NotifyPaymentRequestHandler;
 use Refberg\SyliusPaynowPlugin\Config\CredentialsResolver;
@@ -69,6 +71,7 @@ final class NotifyPaymentRequestHandlerTest extends TestCase
         self::assertSame(PaymentRequestInterface::STATE_PROCESSING, $otherCapture->getState());
         self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $notifyRequest->getState());
         self::assertSame([
+            'type' => 'payment',
             'payment_id' => 'P-1',
             'result' => PaymentStateApplierInterface::RESULT_COMPLETED,
             'payment_state' => PaymentInterface::STATE_NEW,
@@ -252,11 +255,173 @@ final class NotifyPaymentRequestHandlerTest extends TestCase
         self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $notifyRequest->getState());
     }
 
+    public function test_refund_notification_records_the_refund_status_read_from_the_api(): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::refundedPayment($method);
+        $notifyRequest = self::refundNotifyRequest($payment, $method, 'R-1', RefundStatus::STATUS_SUCCESSFUL);
+        $client = $this->createMock(PaynowClientInterface::class);
+        $client->expects(self::once())->method('getRefundStatus')->with(self::anything(), 'R-1')->willReturn(new RefundStatus('R-1', RefundStatus::STATUS_SUCCESSFUL));
+
+        $this->handle($notifyRequest, [$notifyRequest], [], client: $client);
+
+        self::assertSame([], $this->synchronized);
+        self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $notifyRequest->getState());
+        self::assertSame(['type' => 'refund', 'refund_id' => 'R-1', 'refund_status' => 'SUCCESSFUL'], $notifyRequest->getResponseData());
+        self::assertSame(RefundStatus::STATUS_SUCCESSFUL, PaymentDetails::of($payment)->getRefundStatus('R-1'));
+        self::assertSame(PaymentInterface::STATE_REFUNDED, $payment->getState());
+        self::assertSame([], $this->logger->records);
+    }
+
+    public function test_refund_notification_of_a_refund_not_recorded_on_the_payment_is_retried_without_reading_it(): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::refundedPayment($method);
+        $notifyRequest = self::refundNotifyRequest($payment, $method, 'R-9', RefundStatus::STATUS_SUCCESSFUL);
+        $client = $this->createMock(PaynowClientInterface::class);
+        $client->expects(self::never())->method('getRefundStatus');
+
+        try {
+            $this->handle($notifyRequest, [$notifyRequest], [], client: $client);
+            self::fail('The notification was not retried.');
+        } catch (PaynowApiException $exception) {
+            self::assertSame(503, $exception->getHttpStatusCode());
+            self::assertSame('Paynow refund is not recorded on this payment yet.', $exception->getMessage());
+        }
+
+        self::assertSame(PaymentRequestInterface::STATE_NEW, $notifyRequest->getState());
+        self::assertSame(RefundStatus::STATUS_PENDING, PaymentDetails::of($payment)->getRefundStatus('R-1'));
+        self::assertFalse(PaymentDetails::of($payment)->hasRefund('R-9'));
+        self::assertSame('warning', $this->logger->records[0]['level']);
+        self::assertSame('Paynow refund notification is for a refund not recorded on this payment; the notification will be retried. If a refund request for this payment failed (timeout, HTTP 5xx), check the refund in the Paynow panel.', $this->logger->records[0]['message']);
+        self::assertSame(['payment_id' => 42, 'paynow_refund_id' => 'R-9'], $this->logger->records[0]['context']);
+    }
+
+    #[TestWith([RefundStatus::STATUS_FAILED])]
+    #[TestWith([RefundStatus::STATUS_CANCELLED])]
+    public function test_unsuccessful_refund_is_logged_once_as_an_error_for_a_manual_refund(string $status): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::refundedPayment($method);
+        $first = self::refundNotifyRequest($payment, $method, 'R-1', $status);
+        $second = self::refundNotifyRequest($payment, $method, 'R-1', $status);
+        $client = self::createStub(PaynowClientInterface::class);
+        $client->method('getRefundStatus')->willReturn(new RefundStatus('R-1', $status));
+
+        $this->handle($first, [$first], [], client: $client);
+        $this->handle($second, [$second], [], client: $client);
+
+        self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $second->getState());
+        self::assertSame($first->getResponseData(), $second->getResponseData());
+        self::assertSame($status, PaymentDetails::of($payment)->getRefundStatus('R-1'));
+        self::assertSame(PaymentInterface::STATE_REFUNDED, $payment->getState());
+        self::assertCount(1, $this->logger->records);
+        self::assertSame('error', $this->logger->records[0]['level']);
+        self::assertSame('Paynow refund failed or was cancelled; refund the payment manually in the Paynow panel.', $this->logger->records[0]['message']);
+        self::assertSame(['payment_id' => 42, 'paynow_refund_id' => 'R-1', 'status' => $status], $this->logger->records[0]['context']);
+        $this->assertLogHasNoSecrets();
+    }
+
+    #[TestWith([RefundStatus::STATUS_SUCCESSFUL, RefundStatus::STATUS_PENDING])]
+    #[TestWith([RefundStatus::STATUS_FAILED, RefundStatus::STATUS_NEW])]
+    public function test_final_refund_status_not_yet_shown_by_the_api_is_retried_without_changes(string $notifiedStatus, string $apiStatus): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::refundedPayment($method);
+        $notifyRequest = self::refundNotifyRequest($payment, $method, 'R-1', $notifiedStatus);
+        $client = self::createStub(PaynowClientInterface::class);
+        $client->method('getRefundStatus')->willReturn(new RefundStatus('R-1', $apiStatus));
+
+        try {
+            $this->handle($notifyRequest, [$notifyRequest], [], client: $client);
+            self::fail('The notification was not retried.');
+        } catch (PaynowApiException $exception) {
+            self::assertSame(503, $exception->getHttpStatusCode());
+            self::assertSame('Paynow API does not show the notified final refund status yet.', $exception->getMessage());
+        }
+
+        self::assertSame(PaymentRequestInterface::STATE_NEW, $notifyRequest->getState());
+        self::assertSame(RefundStatus::STATUS_PENDING, PaymentDetails::of($payment)->getRefundStatus('R-1'));
+        self::assertSame('warning', $this->logger->records[0]['level']);
+        self::assertSame(['payment_id' => 42, 'paynow_refund_id' => 'R-1', 'notified_status' => $notifiedStatus, 'api_status' => $apiStatus], $this->logger->records[0]['context']);
+    }
+
+    public function test_refund_notification_without_a_final_status_records_the_api_status(): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::refundedPayment($method);
+        $notifyRequest = self::refundNotifyRequest($payment, $method, 'R-1', null);
+        $client = self::createStub(PaynowClientInterface::class);
+        $client->method('getRefundStatus')->willReturn(new RefundStatus('R-1', RefundStatus::STATUS_NEW));
+
+        $this->handle($notifyRequest, [$notifyRequest], [], client: $client);
+
+        self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $notifyRequest->getState());
+        self::assertSame(RefundStatus::STATUS_NEW, PaymentDetails::of($payment)->getRefundStatus('R-1'));
+    }
+
+    #[TestWith([500])]
+    #[TestWith([401])]
+    #[TestWith([403])]
+    public function test_transient_or_authentication_error_reading_the_refund_is_rethrown(int $httpStatus): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::refundedPayment($method);
+        $notifyRequest = self::refundNotifyRequest($payment, $method, 'R-1', RefundStatus::STATUS_SUCCESSFUL);
+        $exception = new PaynowApiException('Reading Paynow refund status failed.', $httpStatus);
+        $client = self::createStub(PaynowClientInterface::class);
+        $client->method('getRefundStatus')->willThrowException($exception);
+
+        try {
+            $this->handle($notifyRequest, [$notifyRequest], [], client: $client);
+            self::fail('The API error was not rethrown.');
+        } catch (PaynowApiException $thrown) {
+            self::assertSame($exception, $thrown);
+        }
+
+        self::assertSame(PaymentRequestInterface::STATE_NEW, $notifyRequest->getState());
+        self::assertSame(RefundStatus::STATUS_PENDING, PaymentDetails::of($payment)->getRefundStatus('R-1'));
+    }
+
+    public function test_transport_error_reading_the_refund_is_rethrown(): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::refundedPayment($method);
+        $notifyRequest = self::refundNotifyRequest($payment, $method, 'R-1', RefundStatus::STATUS_SUCCESSFUL);
+        $exception = new PaynowTransportException('Could not reach Paynow API.');
+        $client = self::createStub(PaynowClientInterface::class);
+        $client->method('getRefundStatus')->willThrowException($exception);
+
+        try {
+            $this->handle($notifyRequest, [$notifyRequest], [], client: $client);
+            self::fail('The transport error was not rethrown.');
+        } catch (PaynowTransportException $thrown) {
+            self::assertSame($exception, $thrown);
+        }
+
+        self::assertSame(PaymentRequestInterface::STATE_NEW, $notifyRequest->getState());
+    }
+
+    public function test_refund_unknown_to_the_api_fails_the_notify_request(): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::refundedPayment($method);
+        $notifyRequest = self::refundNotifyRequest($payment, $method, 'R-1', RefundStatus::STATUS_SUCCESSFUL);
+        $client = self::createStub(PaynowClientInterface::class);
+        $client->method('getRefundStatus')->willThrowException(new PaynowApiException('Reading Paynow refund status failed (HTTP 404: NOT_FOUND).', 404, 'NOT_FOUND'));
+
+        $this->handle($notifyRequest, [$notifyRequest], [], client: $client);
+
+        self::assertSame(PaymentRequestInterface::STATE_FAILED, $notifyRequest->getState());
+        self::assertSame(['error' => 'Reading Paynow refund status failed (HTTP 404: NOT_FOUND).'], $notifyRequest->getResponseData());
+        self::assertSame(RefundStatus::STATUS_PENDING, PaymentDetails::of($payment)->getRefundStatus('R-1'));
+    }
+
     /**
      * @param list<PaymentRequestInterface>|null $requests null runs the handler without a payment request repository
      * @param array<string, string> $paynowStatuses
      */
-    private function handle(PaymentRequestInterface $notifyRequest, ?array $requests, array $paynowStatuses, ?PaynowException $exception = null, ?PaymentLockerInterface $locker = null, ?string $result = null): void
+    private function handle(PaymentRequestInterface $notifyRequest, ?array $requests, array $paynowStatuses, ?PaynowException $exception = null, ?PaymentLockerInterface $locker = null, ?string $result = null, ?PaynowClientInterface $client = null): void
     {
         $paymentRequestProvider = self::createStub(PaymentRequestProviderInterface::class);
         $paymentRequestProvider->method('provide')->willReturn($notifyRequest);
@@ -290,6 +455,7 @@ final class NotifyPaymentRequestHandlerTest extends TestCase
             new CredentialsResolver(),
             new NotificationParser(new SignatureVerifier()),
             $synchronizer,
+            $client ?? self::createStub(PaynowClientInterface::class),
             $locker ?? self::createStub(PaymentLockerInterface::class),
             new PaymentStateMachine(),
             $this->logger,
@@ -351,6 +517,17 @@ final class NotifyPaymentRequestHandlerTest extends TestCase
         return $payment;
     }
 
+    private static function refundedPayment(PaymentMethod $method): Payment
+    {
+        $payment = self::payment($method, ['P-1']);
+        $payment->setState(PaymentInterface::STATE_REFUNDED);
+        $details = PaymentDetails::of($payment);
+        $details->addRefund('R-1', 'request-1', 1500, RefundStatus::STATUS_PENDING);
+        $details->save();
+
+        return $payment;
+    }
+
     private static function request(PaymentInterface $payment, PaymentMethod $method, string $action, string $state, ?string $paymentId): PaymentRequestInterface
     {
         $request = new PaymentRequest($payment, $method);
@@ -370,6 +547,18 @@ final class NotifyPaymentRequestHandlerTest extends TestCase
         $request->setPayload(['http_request' => [
             'content' => $body,
             'headers' => ['signature' => [$signature ?? base64_encode(hash_hmac('sha256', $body, FakePaynow::SIGNATURE_KEY, true))]],
+        ]]);
+
+        return $request;
+    }
+
+    private static function refundNotifyRequest(PaymentInterface $payment, PaymentMethod $method, string $refundId, ?string $status): PaymentRequestInterface
+    {
+        $body = json_encode(null !== $status ? ['refundId' => $refundId, 'status' => $status] : ['refundId' => $refundId], JSON_THROW_ON_ERROR);
+        $request = self::request($payment, $method, PaymentRequestInterface::ACTION_NOTIFY, PaymentRequestInterface::STATE_NEW, null);
+        $request->setPayload(['http_request' => [
+            'content' => $body,
+            'headers' => ['signature' => [base64_encode(hash_hmac('sha256', $body, FakePaynow::SIGNATURE_KEY, true))]],
         ]]);
 
         return $request;

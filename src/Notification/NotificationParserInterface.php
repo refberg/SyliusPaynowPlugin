@@ -11,7 +11,7 @@ use Refberg\SyliusPaynowPlugin\Config\PaynowCredentials;
  */
 interface NotificationParserInterface
 {
-    public function parse(string $rawBody, ?string $signature, PaynowCredentials $credentials): ?Notification;
+    public function parse(string $rawBody, ?string $signature, PaynowCredentials $credentials): Notification|RefundNotification|null;
 
-    public function parseStoredPayload(mixed $payload, PaynowCredentials $credentials): ?Notification;
+    public function parseStoredPayload(mixed $payload, PaynowCredentials $credentials): Notification|RefundNotification|null;
 }

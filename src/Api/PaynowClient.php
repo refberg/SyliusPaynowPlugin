@@ -177,6 +177,26 @@ final readonly class PaynowClient implements PaynowClientInterface
         return new RefundStatus($refundId, $status);
     }
 
+    public function getRefundStatus(PaynowCredentials $credentials, string $refundId): RefundStatus
+    {
+        if (1 !== preg_match(self::PAYMENT_ID_PATTERN, $refundId)) {
+            throw new PaynowApiException('Paynow refund ID is not valid.', 0);
+        }
+
+        $path = '/v3/refunds/' . $refundId . '/status';
+        [$statusCode, $data] = $this->request($credentials, 'GET', $path, bin2hex(random_bytes(16)));
+        if (!self::isSuccess($statusCode)) {
+            throw $this->apiError('Reading Paynow refund status failed', $statusCode, $data, ['refund_id' => $refundId, 'method' => 'GET', 'path' => $path]);
+        }
+
+        $status = Json::string($data, 'status');
+        if (Json::string($data, 'refundId') !== $refundId || null === $status || 1 !== preg_match(self::STATUS_PATTERN, $status)) {
+            throw new PaynowApiException('Paynow refund status response is incomplete.', $statusCode);
+        }
+
+        return new RefundStatus($refundId, $status);
+    }
+
     /**
      * @return array{int, array<array-key, mixed>}
      */

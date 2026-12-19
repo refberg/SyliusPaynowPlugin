@@ -34,6 +34,10 @@
   (`POST /v3/payments/{paymentId}/refunds`, `Idempotency-Key` = payment request ID) and stores the refund ID and status
   in the payment details. When Paynow refuses the refund (for example `INSUFFICIENT_BALANCE_FUNDS`), the refund payment
   request fails and an error is logged.
+- Refund notifications: each refund is requested with a notification URL (`/payment-methods/<CODE>?externalId=…`).
+  After the signature is verified, the refund status is read from the Paynow API (`GET /v3/refunds/{refundId}/status`)
+  and stored in the payment details. A refund not recorded on the payment yet or a notified final status not yet shown
+  by the API answers HTTP 5xx, so Paynow retries. A `FAILED` or `CANCELLED` refund logs an error for a manual refund in the Paynow panel.
 
 ### Changed
 - Requires `sylius/sylius` 2.2.15+ or 2.3.5+, the first versions with the fixes for the Sylius security advisories

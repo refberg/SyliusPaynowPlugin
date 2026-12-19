@@ -17,6 +17,7 @@ use function base64_encode;
 use function count;
 use function explode;
 use function hash_hmac;
+use function implode;
 use function in_array;
 use function is_array;
 use function is_bool;
@@ -108,6 +109,7 @@ final class FakePaynow
             'GET' === $method && 1 === preg_match('#^/v3/payments/([^/]+)/status$#', $path, $matches) => $this->status($matches[1]),
             'PATCH' === $method && 1 === preg_match('#^/v3/payments/([^/]+)/expire$#', $path, $matches) => $this->expire($matches[1], $body),
             'POST' === $method && 1 === preg_match('#^/v3/payments/([^/]+)/refunds$#', $path, $matches) => $this->createRefund($matches[1], $body, $idempotencyKey),
+            'GET' === $method && 1 === preg_match('#^/v3/refunds/([^/]+)/status$#', $path, $matches) => $this->refundStatus($matches[1]),
             default => self::error(404, 'NOT_FOUND', 'Not found'),
         };
     }
@@ -149,6 +151,24 @@ final class FakePaynow
         }
 
         $this->refunds[$refundId]['status'] = $status;
+    }
+
+    /**
+     * Body of the refund notification Paynow sends to the notificationUrl of a refund; tests sign it.
+     */
+    public static function refundNotificationBody(string $refundId, string $status, ?string $failureReason = null): string
+    {
+        $lines = [
+            '{',
+            sprintf('    "refundId": %s,', json_encode($refundId, JSON_THROW_ON_ERROR)),
+            sprintf('    "status": %s%s', json_encode($status, JSON_THROW_ON_ERROR), null !== $failureReason ? ',' : ''),
+        ];
+        if (null !== $failureReason) {
+            $lines[] = sprintf('    "failureReason": %s', json_encode($failureReason, JSON_THROW_ON_ERROR));
+        }
+        $lines[] = '}';
+
+        return implode("\n", $lines);
     }
 
     /**
@@ -292,6 +312,15 @@ final class FakePaynow
         $this->refunds[$refundId] = ['refundId' => $refundId, 'paymentId' => $paymentId, 'status' => 'PENDING', 'idempotencyKey' => $idempotencyKey, 'request' => $data];
 
         return self::json(201, ['refundId' => $refundId, 'status' => 'PENDING']);
+    }
+
+    private function refundStatus(string $refundId): MockResponse
+    {
+        if (!isset($this->refunds[$refundId])) {
+            return self::error(404, 'NOT_FOUND', 'Refund not found');
+        }
+
+        return self::json(200, ['refundId' => $refundId, 'status' => $this->refunds[$refundId]['status']]);
     }
 
     private static function error(int $status, string $errorType, string $message): MockResponse

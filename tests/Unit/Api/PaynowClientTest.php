@@ -426,6 +426,100 @@ final class PaynowClientTest extends TestCase
         ], $this->logger->records[0]['context']);
     }
 
+    public function test_get_refund_status_reads_the_current_status(): void
+    {
+        $client = $this->client();
+        $refundId = $client->createRefund(self::credentials(), $this->confirmedPayment($client), 1500, self::IDEMPOTENCY_KEY)->refundId;
+        $this->paynow->setRefundStatus($refundId, RefundStatus::STATUS_SUCCESSFUL);
+
+        $status = $client->getRefundStatus(self::credentials(), $refundId);
+        $client->getRefundStatus(self::credentials(), $refundId);
+
+        self::assertSame($refundId, $status->refundId);
+        self::assertSame(RefundStatus::STATUS_SUCCESSFUL, $status->status);
+
+        [$first, $second] = $this->paynow->requests('GET');
+        self::assertSame('/v3/refunds/' . $refundId . '/status', $first['path']);
+        self::assertSame('', $first['body']);
+        self::assertArrayNotHasKey('content-type', $first['headers']);
+        self::assertMatchesRegularExpression('/^[0-9a-f]{32}$/', $first['headers']['idempotency-key']);
+        self::assertSame(FakePaynow::sign($first['headers']['idempotency-key'], ''), $first['headers']['signature']);
+        self::assertNotSame($first['headers']['idempotency-key'], $second['headers']['idempotency-key']);
+    }
+
+    public function test_unknown_refund_is_reported_as_not_found(): void
+    {
+        try {
+            $this->client()->getRefundStatus(self::credentials(), 'RE6-9YD-ULU-MRL');
+            self::fail('Expected an exception.');
+        } catch (PaynowApiException $exception) {
+            self::assertTrue($exception->isNotFound());
+            self::assertSame('Reading Paynow refund status failed (HTTP 404: NOT_FOUND).', $exception->getMessage());
+        }
+
+        self::assertSame([
+            'http_status' => 404,
+            'paynow_error' => 'NOT_FOUND',
+            'refund_id' => 'RE6-9YD-ULU-MRL',
+            'method' => 'GET',
+            'path' => '/v3/refunds/RE6-9YD-ULU-MRL/status',
+        ], $this->logger->records[0]['context']);
+    }
+
+    public function test_get_refund_status_server_error_is_transient(): void
+    {
+        $this->paynow->failNextRequest(503);
+
+        try {
+            $this->client()->getRefundStatus(self::credentials(), 'RE6-9YD-ULU-MRL');
+            self::fail('Expected an exception.');
+        } catch (PaynowApiException $exception) {
+            self::assertTrue($exception->isTransient());
+        }
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>}>
+     */
+    public static function incompleteRefundStatusResponses(): iterable
+    {
+        yield 'another refund' => [['refundId' => 'OTHER-1', 'status' => 'SUCCESSFUL']];
+        yield 'no refund ID' => [['status' => 'SUCCESSFUL']];
+        yield 'no status' => [['refundId' => 'RE6-9YD-ULU-MRL']];
+        yield 'status in lower case' => [['refundId' => 'RE6-9YD-ULU-MRL', 'status' => 'successful']];
+        yield 'status with a lower case prefix' => [['refundId' => 'RE6-9YD-ULU-MRL', 'status' => 'xSUCCESSFUL']];
+        yield 'status with a new line' => [['refundId' => 'RE6-9YD-ULU-MRL', 'status' => "SUCCESSFUL\n"]];
+        yield 'status of 33 characters' => [['refundId' => 'RE6-9YD-ULU-MRL', 'status' => str_repeat('A', 33)]];
+    }
+
+    /**
+     * @param array<string, mixed> $response
+     */
+    #[DataProvider('incompleteRefundStatusResponses')]
+    public function test_incomplete_refund_status_response_is_rejected(array $response): void
+    {
+        $client = new PaynowClient(new MockHttpClient(new MockResponse((string) json_encode($response), ['http_code' => 200])), new SignatureVerifier());
+
+        $this->expectException(PaynowApiException::class);
+        $this->expectExceptionMessage('Paynow refund status response is incomplete.');
+
+        $client->getRefundStatus(self::credentials(), 'RE6-9YD-ULU-MRL');
+    }
+
+    public function test_get_refund_status_with_an_invalid_refund_id_does_not_call_paynow(): void
+    {
+        foreach (['', '../x', 'RE6-9YD/status', str_repeat('A', 65), "RE6-9YD-ULU-MRL\n"] as $refundId) {
+            try {
+                $this->client()->getRefundStatus(self::credentials(), $refundId);
+                self::fail('Expected an exception.');
+            } catch (PaynowApiException $exception) {
+                self::assertSame(0, $exception->getHttpStatusCode());
+            }
+        }
+
+        self::assertSame([], $this->paynow->requests());
+    }
+
     public function test_credentials_that_cannot_be_signed_are_rejected_without_calling_paynow(): void
     {
         $this->expectException(PaynowApiException::class);

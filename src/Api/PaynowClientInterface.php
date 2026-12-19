@@ -41,4 +41,9 @@ interface PaynowClientInterface
      * @throws PaynowException
      */
     public function createRefund(PaynowCredentials $credentials, string $paymentId, int $amount, string $idempotencyKey, ?string $notificationUrl = null): RefundStatus;
+
+    /**
+     * @throws PaynowException
+     */
+    public function getRefundStatus(PaynowCredentials $credentials, string $refundId): RefundStatus;
 }

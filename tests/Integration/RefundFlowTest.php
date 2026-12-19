@@ -5,14 +5,18 @@ declare(strict_types=1);
 namespace Tests\Refberg\SyliusPaynowPlugin\Integration;
 
 use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
+use Refberg\SyliusPaynowPlugin\Api\Model\RefundStatus;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
 use Sylius\Component\Payment\PaymentTransitions;
 use Symfony\Component\HttpFoundation\Response;
+use Tests\Refberg\SyliusPaynowPlugin\Support\FakePaynow;
 use function array_filter;
+use function array_key_first;
 use function array_map;
 use function array_values;
+use function count;
 use function str_ends_with;
 
 final class RefundFlowTest extends IntegrationTestCase
@@ -26,7 +30,10 @@ final class RefundFlowTest extends IntegrationTestCase
         $refundCalls = $this->refundCalls();
         self::assertCount(1, $refundCalls);
         self::assertSame('/v3/payments/' . $paymentId . '/refunds', $refundCalls[0]['path']);
-        self::assertSame('{"amount":1500,"reason":"RMA"}', $refundCalls[0]['body']);
+        self::assertSame(
+            '{"amount":1500,"reason":"RMA","notificationUrl":"http://localhost/payment-methods/PAYNOW?externalId=' . $this->externalId($paymentId) . '"}',
+            $refundCalls[0]['body'],
+        );
 
         $requests = $this->paymentRequests(PaymentRequestInterface::ACTION_REFUND);
         self::assertCount(1, $requests);
@@ -92,6 +99,106 @@ final class RefundFlowTest extends IntegrationTestCase
         self::assertEquals(['payment_id' => $paymentId, 'already_requested' => true], $second[0]->getResponseData());
     }
 
+    public function test_refund_notification_records_the_final_status_read_from_the_api(): void
+    {
+        [$payment] = $this->paidPayment();
+        $this->refundInAdmin($payment);
+        $refundId = $this->refundId();
+        $this->paynow->setRefundStatus($refundId, RefundStatus::STATUS_SUCCESSFUL);
+        $body = FakePaynow::refundNotificationBody($refundId, RefundStatus::STATUS_SUCCESSFUL);
+
+        self::assertSame(Response::HTTP_OK, $this->notifyRefund($body, self::signNotification($body))->getStatusCode());
+        // Duplicate delivery.
+        self::assertSame(Response::HTTP_OK, $this->notifyRefund($body, self::signNotification($body))->getStatusCode());
+
+        self::assertSame(RefundStatus::STATUS_SUCCESSFUL, $this->details($payment)->getRefundStatus($refundId));
+        self::assertSame('refunded', $this->reloadPayment($payment)->getState());
+        $notifies = $this->paymentRequests(PaymentRequestInterface::ACTION_NOTIFY);
+        self::assertCount(3, $notifies);
+        $refundNotifies = array_values(array_filter($notifies, static fn (PaymentRequestInterface $request): bool => 'refund' === ($request->getResponseData()['type'] ?? null)));
+        self::assertCount(2, $refundNotifies);
+        foreach ($refundNotifies as $notify) {
+            self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $notify->getState());
+            self::assertEquals(['type' => 'refund', 'refund_id' => $refundId, 'refund_status' => 'SUCCESSFUL'], $notify->getResponseData());
+        }
+    }
+
+    public function test_final_refund_notification_ahead_of_the_paynow_api_is_retried_until_the_api_shows_it(): void
+    {
+        [$payment] = $this->paidPayment();
+        $this->refundInAdmin($payment);
+        $refundId = $this->refundId();
+        $body = FakePaynow::refundNotificationBody($refundId, RefundStatus::STATUS_SUCCESSFUL);
+
+        self::assertGreaterThanOrEqual(500, $this->notifyRefund($body, self::signNotification($body))->getStatusCode());
+        self::assertSame(RefundStatus::STATUS_PENDING, $this->details($payment)->getRefundStatus($refundId));
+
+        $this->paynow->setRefundStatus($refundId, RefundStatus::STATUS_SUCCESSFUL);
+        self::assertSame(Response::HTTP_OK, $this->notifyRefund($body, self::signNotification($body))->getStatusCode());
+        self::assertSame(RefundStatus::STATUS_SUCCESSFUL, $this->details($payment)->getRefundStatus($refundId));
+    }
+
+    public function test_cancelled_refund_is_recorded_and_the_payment_stays_refunded(): void
+    {
+        [$payment] = $this->paidPayment();
+        $this->refundInAdmin($payment);
+        $refundId = $this->refundId();
+        $this->paynow->setRefundStatus($refundId, RefundStatus::STATUS_CANCELLED);
+        $body = FakePaynow::refundNotificationBody($refundId, RefundStatus::STATUS_CANCELLED);
+
+        self::assertSame(Response::HTTP_OK, $this->notifyRefund($body, self::signNotification($body))->getStatusCode());
+
+        self::assertSame(RefundStatus::STATUS_CANCELLED, $this->details($payment)->getRefundStatus($refundId));
+        self::assertSame('refunded', $this->reloadPayment($payment)->getState());
+    }
+
+    public function test_refund_notification_with_a_wrong_signature_is_rejected_before_it_is_stored(): void
+    {
+        [$payment] = $this->paidPayment();
+        $this->refundInAdmin($payment);
+        $refundId = $this->refundId();
+        $this->paynow->setRefundStatus($refundId, RefundStatus::STATUS_SUCCESSFUL);
+        $body = FakePaynow::refundNotificationBody($refundId, RefundStatus::STATUS_SUCCESSFUL);
+        $notifies = $this->paymentRequests(PaymentRequestInterface::ACTION_NOTIFY);
+
+        self::assertSame(Response::HTTP_BAD_REQUEST, $this->notifyRefund($body, self::signNotification('other'))->getStatusCode());
+
+        self::assertCount(count($notifies), $this->paymentRequests(PaymentRequestInterface::ACTION_NOTIFY));
+        self::assertSame(RefundStatus::STATUS_PENDING, $this->details($payment)->getRefundStatus($refundId));
+    }
+
+    public function test_refund_notification_without_the_external_id_parameter_matches_no_payment(): void
+    {
+        [$payment] = $this->paidPayment();
+        $this->refundInAdmin($payment);
+        $refundId = $this->refundId();
+        $body = FakePaynow::refundNotificationBody($refundId, RefundStatus::STATUS_SUCCESSFUL);
+
+        self::assertSame(Response::HTTP_NOT_FOUND, $this->notify($body, self::signNotification($body))->getStatusCode());
+
+        self::assertSame(RefundStatus::STATUS_PENDING, $this->details($payment)->getRefundStatus($refundId));
+    }
+
+    public function test_refund_notification_of_a_refund_not_recorded_yet_is_retried_without_changing_the_refund(): void
+    {
+        [$payment] = $this->paidPayment();
+        $this->refundInAdmin($payment);
+        $refundId = $this->refundId();
+        $body = FakePaynow::refundNotificationBody('OTHER-REFUND', RefundStatus::STATUS_SUCCESSFUL);
+        $statusReads = count($this->paynow->requests('GET'));
+
+        self::assertGreaterThanOrEqual(500, $this->notifyRefund($body, self::signNotification($body))->getStatusCode());
+
+        self::assertSame(RefundStatus::STATUS_PENDING, $this->details($payment)->getRefundStatus($refundId));
+        self::assertFalse($this->details($payment)->hasRefund('OTHER-REFUND'));
+        self::assertCount($statusReads, $this->paynow->requests('GET'));
+        self::assertSame('refunded', $this->reloadPayment($payment)->getState());
+        self::assertSame([], array_filter(
+            $this->paymentRequests(PaymentRequestInterface::ACTION_NOTIFY),
+            static fn (PaymentRequestInterface $request): bool => PaymentRequestInterface::STATE_FAILED === $request->getState(),
+        ));
+    }
+
     /**
      * @return array{PaymentInterface, string}
      */
@@ -130,5 +237,25 @@ final class RefundFlowTest extends IntegrationTestCase
             $this->paynow->requests('POST'),
             static fn (array $request): bool => str_ends_with($request['path'], '/refunds'),
         ));
+    }
+
+    private function refundId(): string
+    {
+        $refundId = array_key_first($this->paynow->refunds());
+        self::assertIsString($refundId);
+
+        return $refundId;
+    }
+
+    /**
+     * Sends a refund notification to the notificationUrl the plugin gave Paynow with the refund.
+     */
+    private function notifyRefund(string $body, string $signature): Response
+    {
+        $notificationUrl = $this->paynow->refunds()[$this->refundId()]['request']['notificationUrl'] ?? null;
+        self::assertIsString($notificationUrl);
+        $this->client->request('POST', $notificationUrl, server: ['CONTENT_TYPE' => 'application/json', 'HTTP_SIGNATURE' => $signature], content: $body);
+
+        return $this->client->getResponse();
     }
 }

@@ -24,9 +24,11 @@ use Sylius\Component\Core\Model\PaymentMethod;
 use Sylius\Component\Payment\Model\PaymentInterface;
 use Sylius\Component\Payment\Model\PaymentRequest;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
+use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 use Tests\Refberg\SyliusPaynowPlugin\Support\FakePaynow;
 use Tests\Refberg\SyliusPaynowPlugin\Support\MemoryLogger;
 use Tests\Refberg\SyliusPaynowPlugin\Support\PaymentStateMachine;
+use function is_string;
 use function print_r;
 
 final class RefundPaymentRequestHandlerTest extends TestCase
@@ -155,13 +157,25 @@ final class RefundPaymentRequestHandlerTest extends TestCase
 
         [$payment, $request] = $this->handle($client, locker: $locker, refundStatus: RefundStatus::STATUS_FAILED);
 
-        self::assertSame([[FakePaynow::API_KEY, 'P-1', 1500, self::REQUEST_ID, null]], $calls);
+        self::assertSame([[FakePaynow::API_KEY, 'P-1', 1500, self::REQUEST_ID, 'https://shop.example/payment-methods/PAYNOW?externalId=order-42-3f2504e04f89']], $calls);
         self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $request->getState());
         self::assertSame(['payment_id' => 'P-1', 'refund_id' => 'R-1', 'refund_status' => 'PENDING'], $request->getResponseData());
         self::assertSame(
             ['request_id' => self::REQUEST_ID, 'amount' => 1500, 'status' => 'PENDING'],
             PaymentDetails::of($payment)->refunds()['R-1'] ?? null,
         );
+    }
+
+    public function test_paid_paynow_payment_without_an_external_id_fails_the_request_without_calling_paynow(): void
+    {
+        $client = $this->createMock(PaynowClientInterface::class);
+        $client->expects(self::never())->method('createRefund');
+
+        [$payment, $request] = $this->handle($client, externalId: null);
+
+        self::assertSame(PaymentRequestInterface::STATE_FAILED, $request->getState());
+        self::assertSame(['error' => 'Paid Paynow payment has no externalId.'], $request->getResponseData());
+        self::assertSame([], PaymentDetails::of($payment)->refunds());
     }
 
     /**
@@ -180,6 +194,7 @@ final class RefundPaymentRequestHandlerTest extends TestCase
         ?string $refundStatus = null,
         int $paynowAmount = 1500,
         string $paynowCurrency = 'PLN',
+        ?string $externalId = 'order-42-3f2504e04f89',
     ): array {
         $method = self::paynowMethod($config);
         $payment = new class() extends Payment {
@@ -193,7 +208,7 @@ final class RefundPaymentRequestHandlerTest extends TestCase
         $payment->setCurrencyCode('PLN');
         $payment->setState($paymentState);
         $details = PaymentDetails::of($payment);
-        $details->addPayment('P-1', 'order-42-3f2504e04f89', $paynowAmount, $paynowCurrency, PaymentStatus::STATUS_CONFIRMED);
+        $details->addPayment('P-1', $externalId ?? '', $paynowAmount, $paynowCurrency, PaymentStatus::STATUS_CONFIRMED);
         if (null !== $completedPaymentId) {
             $details->setCompletedPaymentId($completedPaymentId);
         }
@@ -201,6 +216,12 @@ final class RefundPaymentRequestHandlerTest extends TestCase
             $details->addRefund('R-0', 'previous-request', 1500, $refundStatus);
         }
         $details->save();
+        if (null === $externalId) {
+            $payment->setDetails([PaynowGateway::DETAILS_KEY => [
+                'payments' => ['P-1' => ['amount' => $paynowAmount, 'currency' => $paynowCurrency, 'status' => PaymentStatus::STATUS_CONFIRMED]],
+                'completed_payment_id' => $completedPaymentId,
+            ]]);
+        }
 
         $request = new class($payment, $method) extends PaymentRequest {
             public function getId(): string
@@ -214,11 +235,21 @@ final class RefundPaymentRequestHandlerTest extends TestCase
         $paymentRequestProvider = self::createStub(PaymentRequestProviderInterface::class);
         $paymentRequestProvider->method('provide')->willReturn($request);
 
+        $urlGenerator = self::createStub(UrlGeneratorInterface::class);
+        $urlGenerator->method('generate')->willReturnCallback(static function (string $name, array $parameters, int $referenceType): string {
+            self::assertSame('sylius_payment_method_notify', $name);
+            self::assertSame(UrlGeneratorInterface::ABSOLUTE_URL, $referenceType);
+            self::assertTrue(is_string($parameters['code'] ?? null) && is_string($parameters['externalId'] ?? null));
+
+            return 'https://shop.example/payment-methods/' . $parameters['code'] . '?externalId=' . $parameters['externalId'];
+        });
+
         $handler = new RefundPaymentRequestHandler(
             $paymentRequestProvider,
             new CredentialsResolver(),
             $client,
             $locker ?? self::createStub(PaymentLockerInterface::class),
+            $urlGenerator,
             new PaymentStateMachine(),
             $logger,
         );

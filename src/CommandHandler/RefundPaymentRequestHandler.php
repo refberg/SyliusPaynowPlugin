@@ -17,6 +17,7 @@ use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Bundle\PaymentBundle\Provider\PaymentRequestProviderInterface;
 use Sylius\Component\Payment\Model\PaymentInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
+use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 use function sprintf;
 
 /**
@@ -24,6 +25,7 @@ use function sprintf;
  *
  * The Idempotency-Key is the payment request ID, so a redelivered request does not create a second refund in Paynow.
  * Refunds made in the Paynow panel are not subtracted: Paynow does not notify the plugin about them.
+ * The notificationUrl carries the externalId, because Paynow refund notifications name only the refund.
  *
  * @internal
  */
@@ -36,6 +38,7 @@ final readonly class RefundPaymentRequestHandler
         private CredentialsResolverInterface $credentialsResolver,
         private PaynowClientInterface $client,
         private PaymentLockerInterface $paymentLocker,
+        private UrlGeneratorInterface $urlGenerator,
         private StateMachineInterface $stateMachine,
         private LoggerInterface $logger = new NullLogger(),
     ) {
@@ -92,10 +95,22 @@ final readonly class RefundPaymentRequestHandler
             return;
         }
 
+        $externalId = $details->getExternalId($paymentId);
+        if (null === $externalId) {
+            $this->failRequest($paymentRequest, 'Paid Paynow payment has no externalId.');
+
+            return;
+        }
+
+        $notificationUrl = $this->urlGenerator->generate(
+            'sylius_payment_method_notify',
+            ['code' => $paymentRequest->getMethod()->getCode(), 'externalId' => $externalId],
+            UrlGeneratorInterface::ABSOLUTE_URL,
+        );
         $requestId = (string) $paymentRequest->getId();
 
         try {
-            $refund = $this->client->createRefund($credentials, $paymentId, $amount, $requestId);
+            $refund = $this->client->createRefund($credentials, $paymentId, $amount, $requestId, $notificationUrl);
         } catch (PaynowException $exception) {
             $this->logger->error('Paynow refund request failed; check in the Paynow panel whether the refund exists before refunding manually.', [
                 'payment_id' => $payment->getId(),

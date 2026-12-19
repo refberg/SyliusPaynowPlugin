@@ -78,6 +78,17 @@ wtedy zrobić w panelu Paynow. Sylius nie ponawia nieudanego żądania automatyc
 (timeout, HTTP 5xx). Po timeoucie albo HTTP 5xx Paynow mógł mimo to utworzyć zwrot, więc przed zwrotem ręcznym sprawdź
 płatność w panelu Paynow. Zwroty zrobione w panelu Paynow nie są widoczne w Syliusie.
 
+Z każdym zwrotem plugin wysyła do Paynow adres notyfikacji `https://<twój-sklep>/payment-methods/<KOD_METODY_PŁATNOŚCI>?externalId=…`
+(externalId opłaconej płatności Paynow), więc w panelu Paynow nic nie ustawiasz. Paynow wysyła na niego notyfikację,
+gdy zwrot osiągnie status `SUCCESSFUL`, `FAILED` albo `CANCELLED`. Podpis jest weryfikowany, a status zwrotu jest
+odczytywany z API Paynow (`GET /v3/refunds/{refundId}/status`), a nie brany z notyfikacji, i zapisywany w danych
+płatności. Gdy zwrot nie jest jeszcze zapisany przy tej płatności (notyfikacja wyprzedziła zapis zwrotu) albo API
+nie pokazuje jeszcze statusu końcowego z notyfikacji, endpoint odpowiada HTTP 5xx, więc Paynow ponawia notyfikację (tylko przy transporcie
+`sync://`, zob. [Notyfikacje](#notyfikacje)). Zwrot `FAILED` albo `CANCELLED` zapisuje błąd w logu: zrób wtedy zwrot
+w panelu Paynow. Płatność w Syliusie pozostaje zwrócona. Jeśli żądania zwrotu są przetwarzane asynchronicznie
+(`SYLIUS_MESSENGER_TRANSPORT_PAYMENT_REQUEST_DSN` inny niż `sync://`), ustaw `framework.router.default_uri` na publiczny
+adres sklepu, żeby adres notyfikacji był generowany poprawnie.
+
 ## Wymagania
 
 - PHP 8.2 lub nowszy

@@ -81,6 +81,18 @@ Paynow was unavailable (timeout, HTTP 5xx). After a timeout or HTTP 5xx Paynow m
 so check the payment in the Paynow panel before refunding it manually. Refunds made in the Paynow panel are not
 visible in Sylius.
 
+With each refund the plugin sends Paynow a notification URL, `https://<your-shop>/payment-methods/<PAYMENT_METHOD_CODE>?externalId=…`
+(the externalId of the paid Paynow payment), so you do not set anything in the Paynow panel. Paynow notifies it when
+the refund reaches `SUCCESSFUL`, `FAILED` or `CANCELLED`. The signature is verified, and the refund status is read
+from the Paynow API (`GET /v3/refunds/{refundId}/status`), not taken from the notification, and stored in the payment
+details. When the refund is not recorded on that payment yet (the notification came before the refund was saved)
+or the API does not show the notified final status yet, the endpoint answers with HTTP 5xx, so Paynow retries
+the notification (only with
+the `sync://` transport, see [Notifications](#notifications)). A `FAILED` or `CANCELLED` refund logs an error: make
+the refund in the Paynow panel. The payment stays refunded in Sylius. If refund requests are processed asynchronously
+(`SYLIUS_MESSENGER_TRANSPORT_PAYMENT_REQUEST_DSN` other than `sync://`), set `framework.router.default_uri` to the
+public shop URL, so the notification URL is generated correctly.
+
 ## Requirements
 
 - PHP 8.2 or newer

@@ -194,6 +194,24 @@ final class PaymentDetails
         return $this->refunds()[$refundId]['status'] ?? null;
     }
 
+    /**
+     * Records the latest known status of a refund requested from Sylius. A final status is never replaced.
+     *
+     * @return bool whether the status changed
+     */
+    public function recordRefundStatus(string $refundId, string $status): bool
+    {
+        $refunds = $this->refunds();
+        if (!isset($refunds[$refundId]) || RefundStatus::isFinal($refunds[$refundId]['status']) || $refunds[$refundId]['status'] === $status) {
+            return false;
+        }
+
+        $refunds[$refundId]['status'] = $status;
+        $this->data['refunds'] = $refunds;
+
+        return true;
+    }
+
     public function hasActiveRefund(): bool
     {
         foreach ($this->refunds() as $refund) {

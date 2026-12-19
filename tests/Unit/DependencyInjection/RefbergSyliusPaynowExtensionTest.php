@@ -160,7 +160,8 @@ final class RefbergSyliusPaynowExtensionTest extends TestCase
         self::assertSame([['channel' => 'paynow']], $handler->getTag('monolog.logger'));
         self::assertEquals(new Reference(NotificationParserInterface::class), $handler->getArgument(2));
         self::assertEquals(new Reference(PaymentSynchronizerInterface::class), $handler->getArgument(3));
-        self::assertEquals(new Reference(PaymentLockerInterface::class), $handler->getArgument(4));
+        self::assertEquals(new Reference(PaynowClientInterface::class), $handler->getArgument(4));
+        self::assertEquals(new Reference(PaymentLockerInterface::class), $handler->getArgument(5));
         self::assertEquals(new Reference('sylius.repository.payment_request'), $handler->getArgument('$paymentRequestRepository'));
 
         $commandProvider = $container->getDefinition('refberg_paynow.command_provider.notify');
@@ -209,8 +210,9 @@ final class RefbergSyliusPaynowExtensionTest extends TestCase
         self::assertSame([['channel' => 'paynow']], $handler->getTag('monolog.logger'));
         self::assertEquals(new Reference(PaynowClientInterface::class), $handler->getArgument(2));
         self::assertEquals(new Reference(PaymentLockerInterface::class), $handler->getArgument(3));
-        self::assertEquals(new Reference('sylius_abstraction.state_machine'), $handler->getArgument(4));
-        self::assertEquals(new Reference('logger', ContainerBuilder::IGNORE_ON_INVALID_REFERENCE), $handler->getArgument(5));
+        self::assertEquals(new Reference('router'), $handler->getArgument(4));
+        self::assertEquals(new Reference('sylius_abstraction.state_machine'), $handler->getArgument(5));
+        self::assertEquals(new Reference('logger', ContainerBuilder::IGNORE_ON_INVALID_REFERENCE), $handler->getArgument(6));
 
         $commandProvider = $container->getDefinition('refberg_paynow.command_provider.refund');
         self::assertSame([RefundPaymentRequest::class], $commandProvider->getArguments());

@@ -140,6 +140,7 @@ return static function (ContainerConfigurator $container): void {
         NotifyPaymentRequestHandler::class => [
             service(NotificationParserInterface::class),
             service(PaymentSynchronizerInterface::class),
+            service(PaynowClientInterface::class),
             service(PaymentLockerInterface::class),
         ],
         CancelPaymentRequestHandler::class => [
@@ -149,6 +150,7 @@ return static function (ContainerConfigurator $container): void {
         RefundPaymentRequestHandler::class => [
             service(PaynowClientInterface::class),
             service(PaymentLockerInterface::class),
+            service('router'),
         ],
     ];
     foreach ($handlers as $class => $arguments) {

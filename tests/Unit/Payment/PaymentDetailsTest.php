@@ -153,6 +153,27 @@ final class PaymentDetailsTest extends TestCase
         ], $read->refunds());
     }
 
+    public function test_refund_status_is_recorded_only_for_a_known_refund_that_is_not_final(): void
+    {
+        $payment = new Payment();
+        $details = PaymentDetails::of($payment);
+        $details->addRefund('R-1', 'request-1', 1500, RefundStatus::STATUS_NEW);
+        $details->addRefund('R-2', 'request-2', 1500, RefundStatus::STATUS_SUCCESSFUL);
+
+        self::assertFalse($details->recordRefundStatus('R-9', RefundStatus::STATUS_SUCCESSFUL));
+        self::assertFalse($details->recordRefundStatus('R-1', RefundStatus::STATUS_NEW));
+        self::assertTrue($details->recordRefundStatus('R-1', RefundStatus::STATUS_PENDING));
+        self::assertTrue($details->recordRefundStatus('R-1', RefundStatus::STATUS_CANCELLED));
+        self::assertFalse($details->recordRefundStatus('R-1', RefundStatus::STATUS_SUCCESSFUL));
+        self::assertFalse($details->recordRefundStatus('R-2', RefundStatus::STATUS_FAILED));
+        $details->save();
+
+        self::assertSame([
+            'R-1' => ['request_id' => 'request-1', 'amount' => 1500, 'status' => 'CANCELLED'],
+            'R-2' => ['request_id' => 'request-2', 'amount' => 1500, 'status' => 'SUCCESSFUL'],
+        ], PaymentDetails::of($payment)->refunds());
+    }
+
     public function test_corrupted_refunds_are_skipped(): void
     {
         $payment = new Payment();
