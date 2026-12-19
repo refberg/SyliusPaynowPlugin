@@ -27,6 +27,9 @@
   it in Paynow, the latest payment created from it by Paynow payment recovery (`expireRecoveredPayments: true`),
   so the customer pays again from the shop. A Paynow error is only logged and does not block the response
   to a notification.
+- Cancelling a Paynow payment in Sylius (for example with the order) expires every Paynow payment of it that may
+  still be paid (`PATCH /v3/payments/{paymentId}/expire`) and reads its status back. When Paynow refuses the expire
+  or the payment is not `EXPIRED` afterwards, the cancel payment request fails and an error is logged.
 
 ### Changed
 - Requires `sylius/sylius` 2.2.15+ or 2.3.5+, the first versions with the fixes for the Sylius security advisories

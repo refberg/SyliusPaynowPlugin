@@ -10,6 +10,7 @@ use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\ObjectRepository;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentDetails;
 use Refberg\SyliusPaynowPlugin\PaynowGateway;
+use Sylius\Bundle\PaymentBundle\Announcer\PaymentRequestAnnouncerInterface;
 use Sylius\Bundle\PayumBundle\Model\GatewayConfig;
 use Sylius\Component\Core\Model\ChannelInterface;
 use Sylius\Component\Core\Model\CustomerInterface;
@@ -18,8 +19,10 @@ use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Core\Model\PaymentMethodInterface;
 use Sylius\Component\Currency\Model\CurrencyInterface;
 use Sylius\Component\Locale\Model\LocaleInterface;
+use Sylius\Component\Payment\Factory\PaymentRequestFactoryInterface;
 use Sylius\Component\Payment\Model\GatewayConfigInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
+use Sylius\Component\Payment\Repository\PaymentRequestRepositoryInterface;
 use Sylius\Resource\Factory\FactoryInterface;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
@@ -188,6 +191,22 @@ abstract class IntegrationTestCase extends WebTestCase
         $this->em()->persist($method);
 
         return $method;
+    }
+
+    /**
+     * Creates and dispatches a payment request the same way the plugin's payment transition listener does.
+     */
+    protected function dispatchPaymentRequest(PaymentInterface $payment, string $action): void
+    {
+        $payment = $this->reloadPayment($payment);
+        $method = $payment->getMethod();
+        self::assertInstanceOf(PaymentMethodInterface::class, $method);
+
+        $paymentRequest = self::service(PaymentRequestFactoryInterface::class, 'sylius.factory.payment_request')->create($payment, $method);
+        $paymentRequest->setAction($action);
+        self::service(PaymentRequestRepositoryInterface::class, 'sylius.repository.payment_request')->add($paymentRequest);
+
+        self::service(PaymentRequestAnnouncerInterface::class, 'sylius.announcer.payment_request')->dispatchPaymentRequestCommand($paymentRequest);
     }
 
     /**

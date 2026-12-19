@@ -52,6 +52,18 @@ mógł jej już opłacić. Błąd Paynow nie blokuje zmiany metody: jest logowan
 w panelu Paynow. Status `EXPIRED` zapisuje dopiero notyfikacja albo odczyt statusu. Jeśli płatność zostanie mimo to
 opłacona, plugin przywraca opłaconą metodę Paynow (zob. [Notyfikacje](#notyfikacje)).
 
+## Anulowanie
+
+Gdy płatność Paynow zostanie anulowana w Syliusie (np. razem z zamówieniem), plugin wygasza w Paynow wszystkie
+płatności Paynow tej płatności, które mogą jeszcze zostać opłacone (`PATCH /v3/payments/{paymentId}/expire`), a potem
+odczytuje ich status (`GET /v3/payments/{paymentId}/status`). Jeśli Paynow odmówi wygaszenia albo płatność nie ma potem
+statusu `EXPIRED` (np. została już opłacona), żądanie anulowania jest oznaczane jako nieudane i zapisywany jest błąd
+w logu. Późniejsza notyfikacja CONFIRMED zostaje zapisana jako ostrzeżenie, a płatność nie zostaje opłacona. Sylius
+nie ponawia nieudanego żądania anulowania automatycznie, także gdy Paynow było niedostępne (timeout, HTTP 5xx);
+sprawdź wtedy płatność w panelu Paynow. Gdy klient zmienił metodę płatności na metodę spoza tego pluginu, a płatności
+Paynow nie udało się wtedy wygasić (w logu jest ostrzeżenie), późniejsze anulowanie płatności nie łączy się z Paynow;
+wygaś tę płatność Paynow w panelu Paynow.
+
 ## Wymagania
 
 - PHP 8.2 lub nowszy

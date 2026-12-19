@@ -6,9 +6,11 @@ namespace Symfony\Component\DependencyInjection\Loader\Configurator;
 
 use Refberg\SyliusPaynowPlugin\Api\PaynowClient;
 use Refberg\SyliusPaynowPlugin\Api\PaynowClientInterface;
+use Refberg\SyliusPaynowPlugin\Command\CancelPaymentRequest;
 use Refberg\SyliusPaynowPlugin\Command\CapturePaymentRequest;
 use Refberg\SyliusPaynowPlugin\Command\NotifyPaymentRequest;
 use Refberg\SyliusPaynowPlugin\Command\StatusPaymentRequest;
+use Refberg\SyliusPaynowPlugin\CommandHandler\CancelPaymentRequestHandler;
 use Refberg\SyliusPaynowPlugin\CommandHandler\CapturePaymentRequestHandler;
 use Refberg\SyliusPaynowPlugin\CommandHandler\NotifyPaymentRequestHandler;
 use Refberg\SyliusPaynowPlugin\CommandHandler\StatusPaymentRequestHandler;
@@ -17,6 +19,7 @@ use Refberg\SyliusPaynowPlugin\Config\CredentialsResolver;
 use Refberg\SyliusPaynowPlugin\Config\CredentialsResolverInterface;
 use Refberg\SyliusPaynowPlugin\EventListener\CaptureCancelledListener;
 use Refberg\SyliusPaynowPlugin\EventListener\CaptureFailedListener;
+use Refberg\SyliusPaynowPlugin\EventListener\PaymentTransitionListener;
 use Refberg\SyliusPaynowPlugin\Form\Type\PaynowGatewayConfigurationType;
 use Refberg\SyliusPaynowPlugin\Notification\NotificationParser;
 use Refberg\SyliusPaynowPlugin\Notification\NotificationParserInterface;
@@ -106,6 +109,7 @@ return static function (ContainerConfigurator $container): void {
         'capture' => [CapturePaymentRequest::class, [PaymentRequestInterface::ACTION_CAPTURE, PaymentRequestInterface::ACTION_AUTHORIZE]],
         'status' => [StatusPaymentRequest::class, [PaymentRequestInterface::ACTION_STATUS]],
         'notify' => [NotifyPaymentRequest::class, [PaymentRequestInterface::ACTION_NOTIFY]],
+        'cancel' => [CancelPaymentRequest::class, [PaymentRequestInterface::ACTION_CANCEL]],
     ];
     foreach ($commands as $name => [$commandClass, $actions]) {
         $definition = $services->set('refberg_paynow.command_provider.' . $name, PaymentRequestCommandProvider::class)
@@ -133,6 +137,10 @@ return static function (ContainerConfigurator $container): void {
         NotifyPaymentRequestHandler::class => [
             service(NotificationParserInterface::class),
             service(PaymentSynchronizerInterface::class),
+            service(PaymentLockerInterface::class),
+        ],
+        CancelPaymentRequestHandler::class => [
+            service(PaynowClientInterface::class),
             service(PaymentLockerInterface::class),
         ],
     ];
@@ -168,6 +176,22 @@ return static function (ContainerConfigurator $container): void {
     $services->set(CaptureHttpResponseProvider::class)
         ->tag('refberg_paynow.http_response_provider', ['action' => PaymentRequestInterface::ACTION_CAPTURE])
         ->tag('refberg_paynow.http_response_provider', ['action' => PaymentRequestInterface::ACTION_AUTHORIZE]);
+
+    // Cancellations from the admin panel
+    $transitionActions = [
+        'cancel' => PaymentRequestInterface::ACTION_CANCEL,
+    ];
+    foreach ($transitionActions as $transition => $action) {
+        $services->set('refberg_paynow.listener.payment_transition.' . $transition, PaymentTransitionListener::class)
+            ->args([
+                service(CredentialsResolverInterface::class),
+                service('sylius.factory.payment_request'),
+                service('sylius.repository.payment_request'),
+                service('sylius.announcer.payment_request'),
+                $action,
+            ])
+            ->tag('kernel.event_listener', ['event' => 'workflow.sylius_payment.completed.' . $transition]);
+    }
 
     // Closing Paynow payments that Sylius no longer waits for
     $services->set('refberg_paynow.listener.capture_cancelled', CaptureCancelledListener::class)

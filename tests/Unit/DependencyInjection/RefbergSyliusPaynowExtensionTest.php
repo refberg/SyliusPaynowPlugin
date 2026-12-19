@@ -7,9 +7,11 @@ namespace Tests\Refberg\SyliusPaynowPlugin\Unit\DependencyInjection;
 use PHPUnit\Framework\TestCase;
 use Refberg\SyliusPaynowPlugin\Api\PaynowClient;
 use Refberg\SyliusPaynowPlugin\Api\PaynowClientInterface;
+use Refberg\SyliusPaynowPlugin\Command\CancelPaymentRequest;
 use Refberg\SyliusPaynowPlugin\Command\CapturePaymentRequest;
 use Refberg\SyliusPaynowPlugin\Command\NotifyPaymentRequest;
 use Refberg\SyliusPaynowPlugin\Command\StatusPaymentRequest;
+use Refberg\SyliusPaynowPlugin\CommandHandler\CancelPaymentRequestHandler;
 use Refberg\SyliusPaynowPlugin\CommandHandler\CapturePaymentRequestHandler;
 use Refberg\SyliusPaynowPlugin\CommandHandler\NotifyPaymentRequestHandler;
 use Refberg\SyliusPaynowPlugin\CommandHandler\StatusPaymentRequestHandler;
@@ -17,6 +19,7 @@ use Refberg\SyliusPaynowPlugin\Config\CredentialsResolverInterface;
 use Refberg\SyliusPaynowPlugin\DependencyInjection\RefbergSyliusPaynowExtension;
 use Refberg\SyliusPaynowPlugin\EventListener\CaptureCancelledListener;
 use Refberg\SyliusPaynowPlugin\EventListener\CaptureFailedListener;
+use Refberg\SyliusPaynowPlugin\EventListener\PaymentTransitionListener;
 use Refberg\SyliusPaynowPlugin\Form\Type\PaynowGatewayConfigurationType;
 use Refberg\SyliusPaynowPlugin\Notification\NotificationParser;
 use Refberg\SyliusPaynowPlugin\Notification\NotificationParserInterface;
@@ -161,6 +164,36 @@ final class RefbergSyliusPaynowExtensionTest extends TestCase
         $commandProvider = $container->getDefinition('refberg_paynow.command_provider.notify');
         self::assertSame([NotifyPaymentRequest::class], $commandProvider->getArguments());
         self::assertSame([['action' => 'notify']], $commandProvider->getTag('refberg_paynow.command_provider'));
+    }
+
+    public function test_cancel_is_handled_on_the_payment_request_bus_and_requested_by_the_payment_cancel_transition(): void
+    {
+        $container = self::container();
+
+        (new RefbergSyliusPaynowExtension())->load([], $container);
+
+        $handler = $container->getDefinition(CancelPaymentRequestHandler::class);
+        self::assertSame([['bus' => 'sylius.payment_request.command_bus']], $handler->getTag('messenger.message_handler'));
+        self::assertSame([['channel' => 'paynow']], $handler->getTag('monolog.logger'));
+        self::assertEquals(new Reference(PaynowClientInterface::class), $handler->getArgument(2));
+        self::assertEquals(new Reference(PaymentLockerInterface::class), $handler->getArgument(3));
+        self::assertEquals(new Reference('sylius_abstraction.state_machine'), $handler->getArgument(4));
+        self::assertEquals(new Reference('logger', ContainerBuilder::IGNORE_ON_INVALID_REFERENCE), $handler->getArgument(5));
+
+        $commandProvider = $container->getDefinition('refberg_paynow.command_provider.cancel');
+        self::assertSame([CancelPaymentRequest::class], $commandProvider->getArguments());
+        self::assertSame([['action' => 'cancel']], $commandProvider->getTag('refberg_paynow.command_provider'));
+
+        $listener = $container->getDefinition('refberg_paynow.listener.payment_transition.cancel');
+        self::assertSame(PaymentTransitionListener::class, $listener->getClass());
+        self::assertEquals([
+            new Reference(CredentialsResolverInterface::class),
+            new Reference('sylius.factory.payment_request'),
+            new Reference('sylius.repository.payment_request'),
+            new Reference('sylius.announcer.payment_request'),
+            'cancel',
+        ], $listener->getArguments());
+        self::assertSame([['event' => 'workflow.sylius_payment.completed.cancel']], $listener->getTag('kernel.event_listener'));
     }
 
     public function test_notify_endpoint_finds_the_payment_and_answers_paynow_notifications(): void

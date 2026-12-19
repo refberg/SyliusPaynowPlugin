@@ -54,6 +54,18 @@ the payment in the Paynow panel. The `EXPIRED` status is recorded only from a no
 If the payment is paid anyway, the plugin sets the payment method back to the Paynow method that was paid
 (see [Notifications](#notifications)).
 
+## Cancellation
+
+When a Paynow payment is cancelled in Sylius (for example when the order is cancelled), the plugin expires every
+Paynow payment of that payment that may still be paid (`PATCH /v3/payments/{paymentId}/expire`) and then reads its
+status back (`GET /v3/payments/{paymentId}/status`). If Paynow refuses the expire or the payment is not `EXPIRED`
+afterwards (for example it was already paid), the cancel payment request is marked as failed and an error is logged;
+the later CONFIRMED notification is recorded as a warning and the payment is not completed. Sylius does not retry
+a failed cancel request automatically, also when Paynow was unavailable (timeout, HTTP 5xx); check the payment
+in the Paynow panel. When the customer switched the payment to a method outside this plugin and the Paynow payment
+could not be expired at that moment (a warning is logged), cancelling the payment later does not contact Paynow;
+expire that Paynow payment in the Paynow panel.
+
 ## Requirements
 
 - PHP 8.2 or newer
