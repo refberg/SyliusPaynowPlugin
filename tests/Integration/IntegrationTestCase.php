@@ -8,13 +8,17 @@ use DateTime;
 use Doctrine\Common\DataFixtures\Purger\ORMPurger;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\ObjectRepository;
+use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
+use Refberg\SyliusPaynowPlugin\Api\Model\RefundStatus;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentDetails;
 use Refberg\SyliusPaynowPlugin\PaynowGateway;
+use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Bundle\PaymentBundle\Announcer\PaymentRequestAnnouncerInterface;
 use Sylius\Bundle\PayumBundle\Model\GatewayConfig;
 use Sylius\Component\Core\Model\ChannelInterface;
 use Sylius\Component\Core\Model\CustomerInterface;
 use Sylius\Component\Core\Model\OrderInterface;
+use Sylius\Component\Core\Model\Payment;
 use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Core\Model\PaymentMethodInterface;
 use Sylius\Component\Currency\Model\CurrencyInterface;
@@ -22,6 +26,7 @@ use Sylius\Component\Locale\Model\LocaleInterface;
 use Sylius\Component\Payment\Factory\PaymentRequestFactoryInterface;
 use Sylius\Component\Payment\Model\GatewayConfigInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
+use Sylius\Component\Payment\PaymentTransitions;
 use Sylius\Component\Payment\Repository\PaymentRequestRepositoryInterface;
 use Sylius\Resource\Factory\FactoryInterface;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
@@ -135,7 +140,7 @@ abstract class IntegrationTestCase extends WebTestCase
     /**
      * Creates a Paynow payment method, persisted but not flushed.
      */
-    protected function createPaynowMethod(string $code): PaymentMethodInterface
+    protected function createPaynowMethod(string $code, string $apiKey = self::API_KEY, string $signatureKey = self::SIGNATURE_KEY): PaymentMethodInterface
     {
         $gatewayConfig = $this->factory('gateway_config')->createNew();
         self::assertInstanceOf(GatewayConfigInterface::class, $gatewayConfig);
@@ -143,8 +148,8 @@ abstract class IntegrationTestCase extends WebTestCase
         $gatewayConfig->setGatewayName(strtolower($code));
         $gatewayConfig->setConfig([
             PaynowGateway::CONFIG_ENVIRONMENT => 'sandbox',
-            PaynowGateway::CONFIG_API_KEY => self::API_KEY,
-            PaynowGateway::CONFIG_SIGNATURE_KEY => self::SIGNATURE_KEY,
+            PaynowGateway::CONFIG_API_KEY => $apiKey,
+            PaynowGateway::CONFIG_SIGNATURE_KEY => $signatureKey,
         ]);
         if ($gatewayConfig instanceof GatewayConfig) {
             $gatewayConfig->setUsePayum(false);
@@ -313,6 +318,47 @@ abstract class IntegrationTestCase extends WebTestCase
         self::assertInstanceOf(PaymentInterface::class, $reloaded);
 
         return $reloaded;
+    }
+
+    /**
+     * Writes the payment the way a concurrent CONFIRMED notification or refund from Sylius would, behind the back of the entity manager.
+     */
+    protected function storeInAnotherProcess(PaymentInterface $stale, string $state, ?string $confirmedPaymentId = null, ?string $refundId = null): void
+    {
+        $stored = new Payment();
+        $stored->setDetails($stale->getDetails());
+        $details = PaymentDetails::of($stored);
+        if (null !== $confirmedPaymentId) {
+            $details->recordStatus($confirmedPaymentId, PaymentStatus::STATUS_CONFIRMED);
+            $details->setCompletedPaymentId($confirmedPaymentId);
+        }
+        if (null !== $refundId) {
+            $details->addRefund($refundId, '0193a4c2-7d1e-7000-8000-000000000001', (int) $stale->getAmount(), RefundStatus::STATUS_PENDING);
+        }
+        $details->save();
+
+        $this->em()->getConnection()->update(
+            $this->em()->getClassMetadata($stale::class)->getTableName(),
+            ['state' => $state, 'details' => json_encode($stored->getDetails(), JSON_THROW_ON_ERROR)],
+            ['id' => $stale->getId()],
+        );
+    }
+
+    protected function applyStaleTransition(PaymentInterface $stale, string $transition): void
+    {
+        $stateMachine = self::service(StateMachineInterface::class, 'sylius_abstraction.state_machine');
+
+        $stateMachine->apply($stale, PaymentTransitions::GRAPH, $transition);
+        $this->em()->flush();
+    }
+
+    // DBAL, because the entity manager is closed after the failed transaction.
+    protected function storedState(PaymentInterface $payment): mixed
+    {
+        return $this->em()->getConnection()->fetchOne(
+            'SELECT state FROM ' . $this->em()->getClassMetadata($payment::class)->getTableName() . ' WHERE id = ?',
+            [$payment->getId()],
+        );
     }
 
     protected function details(PaymentInterface $payment): PaymentDetails

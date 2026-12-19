@@ -17,7 +17,8 @@ use function is_string;
  * Typed access to the Paynow data stored in Payment::$details[PaynowGateway::DETAILS_KEY].
  *
  * Shape:
- *   payments:             map Paynow paymentId => {external_id, amount, currency, status}
+ *   payments:             map Paynow paymentId => {external_id, amount, currency, status, method_code}
+ *                         (method_code: payment method that created the Paynow payment; missing in older payments)
  *   current_payment_id:   Paynow payment created most recently for this payment
  *   completed_payment_id: Paynow payment that completed this payment
  *   warnings:             list of {type, payment_id}
@@ -55,7 +56,7 @@ final class PaymentDetails
         $this->payment->setDetails($details);
     }
 
-    public function addPayment(string $paymentId, string $externalId, int $amount, string $currency, string $status): void
+    public function addPayment(string $paymentId, string $externalId, int $amount, string $currency, string $status, ?string $methodCode = null): void
     {
         $payments = $this->payments();
         $payments[$paymentId] = [
@@ -64,6 +65,9 @@ final class PaymentDetails
             'currency' => $currency,
             'status' => $status,
         ];
+        if (null !== $methodCode) {
+            $payments[$paymentId]['method_code'] = $methodCode;
+        }
         $this->data['payments'] = $payments;
         $this->data['current_payment_id'] = $paymentId;
     }
@@ -76,6 +80,11 @@ final class PaymentDetails
     public function getExternalId(string $paymentId): ?string
     {
         return $this->string($paymentId, 'external_id');
+    }
+
+    public function getMethodCode(string $paymentId): ?string
+    {
+        return $this->string($paymentId, 'method_code');
     }
 
     public function getAmount(string $paymentId): ?int

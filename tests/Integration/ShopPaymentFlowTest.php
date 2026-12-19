@@ -12,6 +12,7 @@ use Refberg\SyliusPaynowPlugin\Payment\PaymentDetails;
 use Refberg\SyliusPaynowPlugin\PaynowGateway;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
 use Symfony\Component\HttpFoundation\Response;
+use Tests\Refberg\SyliusPaynowPlugin\Support\FakePaynow;
 use function json_encode;
 use function substr;
 use const JSON_PRETTY_PRINT;
@@ -40,6 +41,7 @@ final class ShopPaymentFlowTest extends IntegrationTestCase
 
         self::assertSame('new', $this->reloadPayment($payment)->getState());
         self::assertSame($paymentId, $this->details($payment)->getCurrentPaymentId());
+        self::assertSame(self::METHOD_CODE, $this->details($payment)->getMethodCode($paymentId));
     }
 
     public function test_opening_the_pay_page_again_reuses_the_paynow_payment(): void
@@ -571,6 +573,30 @@ final class ShopPaymentFlowTest extends IntegrationTestCase
         self::assertSame('completed', $payment->getState());
         self::assertSame(self::METHOD_CODE, $payment->getMethod()?->getCode());
         self::assertSame([['type' => PaymentDetails::WARNING_PAYMENT_METHOD_CHANGED, 'payment_id' => $paymentId]], PaymentDetails::of($payment)->warnings());
+    }
+
+    #[TestWith([FakePaynow::API_KEY, FakePaynow::SIGNATURE_KEY])]
+    #[TestWith([FakePaynow::OTHER_API_KEY, FakePaynow::OTHER_SIGNATURE_KEY])]
+    public function test_returning_from_the_payment_of_another_paynow_method_checks_the_old_payment_with_the_method_that_created_it(string $apiKey, string $signatureKey): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        [$firstPaymentId] = $this->paynow->paymentIds();
+        $this->paynow->setStatus($firstPaymentId, PaymentStatus::STATUS_CONFIRMED);
+
+        $payment = $this->reloadPayment($payment);
+        $payment->setMethod($this->createPaynowMethod('PAYNOW2', $apiKey, $signatureKey));
+        $this->em()->flush();
+        $this->payInShop();
+        [, $secondPaymentId] = $this->paynow->paymentIds();
+        self::assertSame($apiKey, $this->paynow->payment($secondPaymentId)['apiKey']);
+
+        self::assertTrue($this->returnFromPaynow($secondPaymentId)->isRedirect());
+
+        $payment = $this->reloadPayment($payment);
+        self::assertSame('completed', $payment->getState());
+        self::assertSame(self::METHOD_CODE, $payment->getMethod()?->getCode());
+        self::assertSame([['type' => PaymentDetails::WARNING_PAYMENT_METHOD_CHANGED, 'payment_id' => $firstPaymentId]], PaymentDetails::of($payment)->warnings());
     }
 
     public function test_notification_for_a_method_without_credentials_returns_503_so_paynow_retries(): void

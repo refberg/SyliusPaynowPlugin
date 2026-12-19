@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Refberg\SyliusPaynowPlugin\Integration;
 
+use Doctrine\ORM\OptimisticLockException;
 use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
 use Refberg\SyliusPaynowPlugin\Api\Model\RefundStatus;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
@@ -197,6 +198,25 @@ final class RefundFlowTest extends IntegrationTestCase
             $this->paymentRequests(PaymentRequestInterface::ACTION_NOTIFY),
             static fn (PaymentRequestInterface $request): bool => PaymentRequestInterface::STATE_FAILED === $request->getState(),
         ));
+    }
+
+    public function test_refund_in_sylius_racing_another_refund_of_the_payment_does_not_overwrite_the_payment(): void
+    {
+        [$payment] = $this->paidPayment();
+        $stale = $this->reloadPayment($payment);
+        // Only the narrow window: the other refund is stored after the listener looked for an existing refund request.
+        $this->storeInAnotherProcess($stale, PaymentInterface::STATE_REFUNDED, refundId: 'FAKE-REF-000001');
+
+        try {
+            $this->applyStaleTransition($stale, PaymentTransitions::TRANSITION_REFUND);
+            self::fail('The stale refund transition was saved.');
+        } catch (OptimisticLockException) {
+        }
+
+        self::assertSame(PaymentInterface::STATE_REFUNDED, $this->storedState($stale));
+        self::assertSame([], $this->refundCalls());
+        // The refund request and the Paynow refund of the other process are not recreated here: none may come from the stale transition.
+        self::assertSame([], $this->paymentRequests(PaymentRequestInterface::ACTION_REFUND));
     }
 
     /**

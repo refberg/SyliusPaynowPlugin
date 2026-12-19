@@ -17,7 +17,9 @@ use Refberg\SyliusPaynowPlugin\Payment\PaymentLockerInterface;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Bundle\PaymentBundle\Provider\PaymentRequestProviderInterface;
 use Sylius\Component\Payment\Model\PaymentInterface;
+use Sylius\Component\Payment\Model\PaymentMethodInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
+use Sylius\Component\Payment\Repository\PaymentMethodRepositoryInterface;
 use function implode;
 use function sprintf;
 
@@ -32,6 +34,9 @@ final readonly class CancelPaymentRequestHandler
 {
     use PaymentRequestHandlerTrait;
 
+    /**
+     * @param PaymentMethodRepositoryInterface<PaymentMethodInterface>|null $paymentMethodRepository
+     */
     public function __construct(
         private PaymentRequestProviderInterface $paymentRequestProvider,
         private CredentialsResolverInterface $credentialsResolver,
@@ -39,6 +44,7 @@ final readonly class CancelPaymentRequestHandler
         private PaymentLockerInterface $paymentLocker,
         private StateMachineInterface $stateMachine,
         private LoggerInterface $logger = new NullLogger(),
+        private ?PaymentMethodRepositoryInterface $paymentMethodRepository = null,
     ) {
     }
 
@@ -51,8 +57,10 @@ final readonly class CancelPaymentRequestHandler
 
         $payment = self::corePayment($paymentRequest);
 
+        $method = $paymentRequest->getMethod();
+
         try {
-            $credentials = $this->credentialsResolver->resolve($paymentRequest->getMethod());
+            $credentials = $this->credentialsResolver->resolve($method);
         } catch (InvalidConfigurationException $exception) {
             $this->failRequest($paymentRequest, $exception->getMessage());
 
@@ -72,8 +80,10 @@ final readonly class CancelPaymentRequestHandler
         $errors = [];
         foreach ($details->getOpenPaymentIds() as $paymentId) {
             try {
-                $this->client->expirePayment($credentials, $paymentId);
-                $status = $this->client->getPaymentStatus($credentials, $paymentId)->status;
+                $paynowPaymentMethod = $this->methodOfPaynowPayment($this->paymentMethodRepository, $details, $paymentId, $method);
+                $paymentCredentials = $paynowPaymentMethod === $method ? $credentials : $this->credentialsResolver->resolve($paynowPaymentMethod);
+                $this->client->expirePayment($paymentCredentials, $paymentId);
+                $status = $this->client->getPaymentStatus($paymentCredentials, $paymentId)->status;
                 if (PaymentStatus::STATUS_EXPIRED === $status) {
                     $details->recordStatus($paymentId, PaymentStatus::STATUS_EXPIRED);
                     $expired[] = $paymentId;
@@ -82,7 +92,7 @@ final readonly class CancelPaymentRequestHandler
                 }
 
                 $reason = sprintf('Paynow payment "%s" is "%s" after the expire request.', $paymentId, $status);
-            } catch (PaynowException $exception) {
+            } catch (PaynowException|InvalidConfigurationException $exception) {
                 $reason = $exception->getMessage();
             }
 
