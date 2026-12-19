@@ -23,7 +23,7 @@
         "text": "var/infection.log",
         "github": true
     },
-    // Measured MSI is 97.9% (covered code: 97.9%); the thresholds keep it from dropping.
-    "minMsi": 80,
-    "minCoveredMsi": 80
+    // Measured MSI is 98.0% (covered code: 98.0%); the thresholds keep it from dropping.
+    "minMsi": 95,
+    "minCoveredMsi": 95
 }
