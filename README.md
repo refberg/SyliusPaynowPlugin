@@ -1,5 +1,7 @@
 # Sylius Paynow Plugin
 
+[![Quality Gate](https://sonarcloud.io/api/project_badges/measure?project=refberg_SyliusPaynowPlugin&metric=alert_status)](https://sonarcloud.io/summary/overall?id=refberg_SyliusPaynowPlugin)
+
 Paynow (mBank) payment gateway for Sylius 2, built on Sylius Payment Requests (no Payum).
 
 **Status: under construction.** The plugin adds the Paynow gateway configuration to the admin panel
