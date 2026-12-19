@@ -19,8 +19,8 @@ use Sylius\Component\Payment\PaymentTransitions;
  *    be completed (cancelled, failed), is recorded as a warning and never pays the order twice,
  *  - every other status only updates the recorded Paynow status.
  *
- * A Sylius payment is never failed here: Paynow lets the customer retry after REJECTED or ERROR,
- * and a failed Sylius payment could not be completed any more.
+ * A Sylius payment is never failed here: after REJECTED or ERROR the customer pays again from the shop (the plugin
+ * expires the rejected payment in Paynow), and a failed Sylius payment could not be completed any more.
  */
 final readonly class PaymentStateApplier implements PaymentStateApplierInterface
 {

@@ -46,7 +46,7 @@ final readonly class PaynowClient implements PaynowClientInterface
 
     private const IDEMPOTENCY_KEY_MAX_LENGTH = 45;
 
-    private const EXPIRE_BODY = '{"expireRecoveredPayments":false}';
+    private const EXPIRE_BODY = '{"expireRecoveredPayments":true}';
 
     public function __construct(
         private HttpClientInterface $httpClient,

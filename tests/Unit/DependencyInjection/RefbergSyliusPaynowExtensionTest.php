@@ -16,6 +16,7 @@ use Refberg\SyliusPaynowPlugin\CommandHandler\StatusPaymentRequestHandler;
 use Refberg\SyliusPaynowPlugin\Config\CredentialsResolverInterface;
 use Refberg\SyliusPaynowPlugin\DependencyInjection\RefbergSyliusPaynowExtension;
 use Refberg\SyliusPaynowPlugin\EventListener\CaptureCancelledListener;
+use Refberg\SyliusPaynowPlugin\EventListener\CaptureFailedListener;
 use Refberg\SyliusPaynowPlugin\Form\Type\PaynowGatewayConfigurationType;
 use Refberg\SyliusPaynowPlugin\Notification\NotificationParser;
 use Refberg\SyliusPaynowPlugin\Notification\NotificationParserInterface;
@@ -196,6 +197,23 @@ final class RefbergSyliusPaynowExtensionTest extends TestCase
             new Reference('logger', ContainerBuilder::IGNORE_ON_INVALID_REFERENCE),
         ], $listener->getArguments());
         self::assertSame([['event' => 'workflow.sylius_payment_request.completed.cancel']], $listener->getTag('kernel.event_listener'));
+        self::assertSame([['channel' => 'paynow']], $listener->getTag('monolog.logger'));
+    }
+
+    public function test_failed_capture_listener_expires_the_paynow_payment_and_logs_to_the_paynow_channel(): void
+    {
+        $container = self::container();
+
+        (new RefbergSyliusPaynowExtension())->load([], $container);
+
+        $listener = $container->getDefinition('refberg_paynow.listener.capture_failed');
+        self::assertSame(CaptureFailedListener::class, $listener->getClass());
+        self::assertEquals([
+            new Reference(CredentialsResolverInterface::class),
+            new Reference(PaynowClientInterface::class),
+            new Reference('logger', ContainerBuilder::IGNORE_ON_INVALID_REFERENCE),
+        ], $listener->getArguments());
+        self::assertSame([['event' => 'workflow.sylius_payment_request.completed.fail']], $listener->getTag('kernel.event_listener'));
         self::assertSame([['channel' => 'paynow']], $listener->getTag('monolog.logger'));
     }
 

@@ -134,6 +134,81 @@ final class ShopPaymentFlowTest extends IntegrationTestCase
 
         self::assertCount(2, $this->paynow->paymentIds());
         self::assertNotSame($firstPaymentId, $this->details($payment)->getCurrentPaymentId());
+        $expires = $this->paynow->requests('PATCH');
+        self::assertCount(1, $expires);
+        self::assertSame('/v3/payments/' . $firstPaymentId . '/expire', $expires[0]['path']);
+    }
+
+    #[TestWith([PaymentStatus::STATUS_REJECTED, 'notification'])]
+    #[TestWith([PaymentStatus::STATUS_REJECTED, 'return'])]
+    #[TestWith([PaymentStatus::STATUS_ERROR, 'notification'])]
+    #[TestWith([PaymentStatus::STATUS_ERROR, 'return'])]
+    public function test_rejected_paynow_payment_is_expired_in_paynow_so_the_customer_pays_again_from_the_shop(string $status, string $checkedBy): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        [$paymentId] = $this->paynow->paymentIds();
+        $this->paynow->setStatus($paymentId, $status);
+
+        if ('notification' === $checkedBy) {
+            self::assertSame(Response::HTTP_OK, $this->notifyPayment($paymentId, $status)->getStatusCode());
+        } else {
+            self::assertTrue($this->returnFromPaynow($paymentId)->isRedirect());
+        }
+
+        self::assertSame(PaymentRequestInterface::STATE_FAILED, $this->paymentRequests(PaymentRequestInterface::ACTION_CAPTURE)[0]->getState());
+        $expires = $this->paynow->requests('PATCH');
+        self::assertCount(1, $expires);
+        self::assertSame('/v3/payments/' . $paymentId . '/expire', $expires[0]['path']);
+        self::assertSame('{"expireRecoveredPayments":true}', $expires[0]['body']);
+        self::assertSame(PaymentStatus::STATUS_EXPIRED, $this->paynow->payment($paymentId)['status']);
+        self::assertSame('new', $this->reloadPayment($payment)->getState());
+        self::assertSame($status, $this->details($payment)->getStatus($paymentId));
+    }
+
+    public function test_duplicated_rejected_notification_expires_the_paynow_payment_once(): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        [$paymentId] = $this->paynow->paymentIds();
+        $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_REJECTED);
+        self::assertSame(Response::HTTP_OK, $this->notifyPayment($paymentId, PaymentStatus::STATUS_REJECTED)->getStatusCode());
+
+        self::assertSame(Response::HTTP_OK, $this->notifyPayment($paymentId, PaymentStatus::STATUS_REJECTED)->getStatusCode());
+
+        self::assertCount(1, $this->paynow->requests('PATCH'));
+        self::assertSame(PaymentStatus::STATUS_EXPIRED, $this->details($payment)->getStatus($paymentId));
+        self::assertSame('new', $this->reloadPayment($payment)->getState());
+    }
+
+    public function test_paynow_error_while_expiring_a_rejected_payment_does_not_block_the_notification(): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        [$paymentId] = $this->paynow->paymentIds();
+        $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_REJECTED);
+        $this->paynow->failNextRequest(503, pathPattern: '#/expire$#');
+
+        self::assertSame(Response::HTTP_OK, $this->notifyPayment($paymentId, PaymentStatus::STATUS_REJECTED)->getStatusCode());
+
+        self::assertCount(1, $this->paynow->requests('PATCH'));
+        self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $this->paymentRequests(PaymentRequestInterface::ACTION_NOTIFY)[0]->getState());
+        self::assertSame(PaymentRequestInterface::STATE_FAILED, $this->paymentRequests(PaymentRequestInterface::ACTION_CAPTURE)[0]->getState());
+        self::assertSame('new', $this->reloadPayment($payment)->getState());
+        self::assertSame(PaymentStatus::STATUS_REJECTED, $this->paynow->payment($paymentId)['status']);
+    }
+
+    public function test_expired_paynow_payment_fails_the_capture_without_expiring_it_again(): void
+    {
+        $this->createPlacedOrder();
+        $this->payInShop();
+        [$paymentId] = $this->paynow->paymentIds();
+        $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_EXPIRED);
+
+        self::assertSame(Response::HTTP_OK, $this->notifyPayment($paymentId, PaymentStatus::STATUS_EXPIRED)->getStatusCode());
+
+        self::assertSame(PaymentRequestInterface::STATE_FAILED, $this->paymentRequests(PaymentRequestInterface::ACTION_CAPTURE)[0]->getState());
+        self::assertCount(0, $this->paynow->requests('PATCH'));
     }
 
     public function test_confirmed_paynow_payment_does_not_complete_a_payment_whose_amount_changed(): void

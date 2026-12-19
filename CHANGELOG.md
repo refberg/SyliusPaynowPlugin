@@ -23,6 +23,10 @@
 - When the customer switches to another payment method, the plugin asks Paynow to expire the Paynow payment in `NEW`
   or `PENDING` status (`PATCH /v3/payments/{paymentId}/expire`), so the customer cannot pay it any more. A Paynow error
   does not block the switch and is only logged.
+- After a `REJECTED` or `ERROR` status, the plugin asks Paynow to expire the payment or, if the customer retried
+  it in Paynow, the latest payment created from it by Paynow payment recovery (`expireRecoveredPayments: true`),
+  so the customer pays again from the shop. A Paynow error is only logged and does not block the response
+  to a notification.
 
 ### Changed
 - Requires `sylius/sylius` 2.2.15+ or 2.3.5+, the first versions with the fixes for the Sylius security advisories

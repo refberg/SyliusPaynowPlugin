@@ -16,6 +16,7 @@ use Refberg\SyliusPaynowPlugin\CommandProvider\PaymentRequestCommandProvider;
 use Refberg\SyliusPaynowPlugin\Config\CredentialsResolver;
 use Refberg\SyliusPaynowPlugin\Config\CredentialsResolverInterface;
 use Refberg\SyliusPaynowPlugin\EventListener\CaptureCancelledListener;
+use Refberg\SyliusPaynowPlugin\EventListener\CaptureFailedListener;
 use Refberg\SyliusPaynowPlugin\Form\Type\PaynowGatewayConfigurationType;
 use Refberg\SyliusPaynowPlugin\Notification\NotificationParser;
 use Refberg\SyliusPaynowPlugin\Notification\NotificationParserInterface;
@@ -168,7 +169,7 @@ return static function (ContainerConfigurator $container): void {
         ->tag('refberg_paynow.http_response_provider', ['action' => PaymentRequestInterface::ACTION_CAPTURE])
         ->tag('refberg_paynow.http_response_provider', ['action' => PaymentRequestInterface::ACTION_AUTHORIZE]);
 
-    // Payment method changes
+    // Closing Paynow payments that Sylius no longer waits for
     $services->set('refberg_paynow.listener.capture_cancelled', CaptureCancelledListener::class)
         ->args([
             service(CredentialsResolverInterface::class),
@@ -176,5 +177,14 @@ return static function (ContainerConfigurator $container): void {
             $logger,
         ])
         ->tag('kernel.event_listener', ['event' => 'workflow.sylius_payment_request.completed.cancel'])
+        ->tag('monolog.logger', $channel);
+
+    $services->set('refberg_paynow.listener.capture_failed', CaptureFailedListener::class)
+        ->args([
+            service(CredentialsResolverInterface::class),
+            service(PaynowClientInterface::class),
+            $logger,
+        ])
+        ->tag('kernel.event_listener', ['event' => 'workflow.sylius_payment_request.completed.fail'])
         ->tag('monolog.logger', $channel);
 };

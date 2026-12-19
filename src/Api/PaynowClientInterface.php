@@ -26,7 +26,8 @@ interface PaynowClientInterface
     public function getPaymentStatus(PaynowCredentials $credentials, string $paymentId): PaymentStatus;
 
     /**
-     * Expires only the given payment (PATCH /v3/payments/{paymentId}/expire), so the buyer cannot pay it any more.
+     * Expires the given payment, or the latest payment created from it by Paynow payment recovery
+     * (PATCH /v3/payments/{paymentId}/expire with expireRecoveredPayments: true), so the buyer cannot pay it any more.
      * No exception does not prove the payment expired: only a status read or a notification confirms it.
      *
      * @throws PaynowException

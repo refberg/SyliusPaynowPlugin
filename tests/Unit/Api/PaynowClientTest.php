@@ -252,7 +252,7 @@ final class PaynowClientTest extends TestCase
         self::assertSame([], $this->paynow->requests());
     }
 
-    public function test_expire_payment_sends_the_signed_patch_for_this_payment_only(): void
+    public function test_expire_payment_sends_the_signed_patch_that_also_expires_recovered_payments(): void
     {
         $client = $this->client();
         $paymentId = $client->createPayment(self::credentials(), self::payment(), self::IDEMPOTENCY_KEY)->paymentId;
@@ -262,7 +262,7 @@ final class PaynowClientTest extends TestCase
         self::assertSame(PaymentStatus::STATUS_EXPIRED, $this->paynow->payment($paymentId)['status']);
         $request = $this->paynow->requests('PATCH')[0];
         self::assertSame('/v3/payments/' . $paymentId . '/expire', $request['path']);
-        self::assertSame('{"expireRecoveredPayments":false}', $request['body']);
+        self::assertSame('{"expireRecoveredPayments":true}', $request['body']);
         self::assertSame('application/json', $request['headers']['content-type']);
         self::assertMatchesRegularExpression('/^[0-9a-f]{32}$/', $request['headers']['idempotency-key']);
         self::assertSame(FakePaynow::sign($request['headers']['idempotency-key'], $request['body']), $request['headers']['signature']);

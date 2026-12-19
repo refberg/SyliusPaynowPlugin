@@ -26,9 +26,11 @@ for example to use a proxy.
 In the Paynow panel, set the notification URL to `https://<your-shop>/payment-methods/<PAYMENT_METHOD_CODE>`.
 Each notification is verified with its signature, and the payment status is always read again from the Paynow API.
 Disable the retrying of rejected or failed payments in the Paynow panel: a retry creates a new Paynow payment that
-the plugin does not link to the order. When the customer switched to another payment method after paying in Paynow,
-the confirmed Paynow payment sets the payment method back to the Paynow method that was paid, records
-the `paid_with_previous_payment_method` warning and logs a warning.
+the plugin does not link to the order. In addition, after a `REJECTED` or `ERROR` status the plugin asks Paynow
+to expire the payment (or, if the customer retried it in Paynow, the latest retry), so the customer pays again from
+the shop. A Paynow error only logs a warning; then check the payment in the Paynow panel. When the customer switched
+to another payment method after paying in Paynow, the confirmed Paynow payment sets the payment method back
+to the Paynow method that was paid, records the `paid_with_previous_payment_method` warning and logs a warning.
 
 Notifications with a missing or invalid `Signature` header or an invalid body get HTTP 400 and are not stored.
 Notifications that match no payment get HTTP 404. When the payment method has no credentials, the endpoint answers
