@@ -7,6 +7,8 @@ namespace Tests\Refberg\SyliusPaynowPlugin\Unit\CommandHandler;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Refberg\SyliusPaynowPlugin\Api\Exception\PaynowApiException;
+use Refberg\SyliusPaynowPlugin\Api\Exception\PaynowException;
+use Refberg\SyliusPaynowPlugin\Api\Exception\PaynowTransportException;
 use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
 use Refberg\SyliusPaynowPlugin\Command\NotifyPaymentRequest;
 use Refberg\SyliusPaynowPlugin\CommandHandler\NotifyPaymentRequestHandler;
@@ -144,6 +146,67 @@ final class NotifyPaymentRequestHandlerTest extends TestCase
         self::assertSame(PaymentRequestInterface::STATE_NEW, $notifyRequest->getState());
     }
 
+    public function test_transport_error_is_rethrown_so_paynow_retries(): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::payment($method, ['P-1']);
+        $notifyRequest = self::notifyRequest($payment, $method, 'P-1');
+        $exception = new PaynowTransportException('Paynow API is unreachable.');
+
+        try {
+            $this->handle($notifyRequest, [$notifyRequest], [], $exception);
+            self::fail('The transport error was not rethrown.');
+        } catch (PaynowTransportException $thrown) {
+            self::assertSame($exception, $thrown);
+        }
+
+        self::assertSame(PaymentRequestInterface::STATE_NEW, $notifyRequest->getState());
+    }
+
+    public function test_payment_details_are_read_after_the_payment_is_locked(): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::payment($method, []);
+        $notifyRequest = self::notifyRequest($payment, $method, 'P-1');
+        $locker = $this->createMock(PaymentLockerInterface::class);
+        $locker->expects(self::once())->method('lock')->with($payment)->willReturnCallback(static function (PaymentInterface $locked): void {
+            $details = PaymentDetails::of($locked);
+            $details->addPayment('P-1', self::EXTERNAL_ID, 1500, 'PLN', PaymentStatus::STATUS_NEW);
+            $details->save();
+        });
+
+        $this->handle($notifyRequest, [$notifyRequest], ['P-1' => PaymentStatus::STATUS_CONFIRMED], locker: $locker);
+
+        self::assertSame([['P-1', self::EXTERNAL_ID]], $this->synchronized);
+        self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $notifyRequest->getState());
+    }
+
+    #[TestWith([PaymentStateApplierInterface::RESULT_COMPLETED, true])]
+    #[TestWith([PaymentStateApplierInterface::RESULT_UNCHANGED, false])]
+    #[TestWith([PaymentStateApplierInterface::RESULT_WARNING, false])]
+    public function test_only_a_completed_payment_restores_the_paid_method(string $result, bool $restored): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::payment($method, ['P-1']);
+        $otherMethod = new PaymentMethod();
+        $otherMethod->setCode('BANK_TRANSFER');
+        $payment->setMethod($otherMethod);
+        $notifyRequest = self::notifyRequest($payment, $method, 'P-1');
+
+        $this->handle($notifyRequest, [$notifyRequest], ['P-1' => PaymentStatus::STATUS_CONFIRMED], result: $result);
+
+        self::assertSame($restored ? $method : $otherMethod, $payment->getMethod());
+        self::assertSame($restored ? [['type' => PaymentDetails::WARNING_PAYMENT_METHOD_CHANGED, 'payment_id' => 'P-1']] : [], PaymentDetails::of($payment)->warnings());
+        self::assertSame(PaymentStatus::STATUS_CONFIRMED, PaymentDetails::of($payment)->getStatus('P-1'));
+        self::assertSame($result, $notifyRequest->getResponseData()['result']);
+        if ($restored) {
+            self::assertSame('warning', $this->logger->records[0]['level']);
+            self::assertSame(['payment_id' => 42, 'paynow_payment_id' => 'P-1', 'switched_to_method' => 'BANK_TRANSFER'], $this->logger->records[0]['context']);
+        } else {
+            self::assertSame([], $this->logger->records);
+        }
+    }
+
     #[TestWith([404])]
     #[TestWith([400])]
     public function test_other_api_error_fails_the_notify_request(int $httpStatus): void
@@ -193,14 +256,14 @@ final class NotifyPaymentRequestHandlerTest extends TestCase
      * @param list<PaymentRequestInterface>|null $requests null runs the handler without a payment request repository
      * @param array<string, string> $paynowStatuses
      */
-    private function handle(PaymentRequestInterface $notifyRequest, ?array $requests, array $paynowStatuses, ?PaynowApiException $exception = null): void
+    private function handle(PaymentRequestInterface $notifyRequest, ?array $requests, array $paynowStatuses, ?PaynowException $exception = null, ?PaymentLockerInterface $locker = null, ?string $result = null): void
     {
         $paymentRequestProvider = self::createStub(PaymentRequestProviderInterface::class);
         $paymentRequestProvider->method('provide')->willReturn($notifyRequest);
 
         $synchronizer = self::createStub(PaymentSynchronizerInterface::class);
-        $synchronizer->method('synchronize')->willReturnCallback(function (PaymentInterface $synchronized, string $paymentId, mixed $credentials, ?string $externalId) use ($paynowStatuses, $exception): string {
-            if ($exception instanceof PaynowApiException) {
+        $synchronizer->method('synchronize')->willReturnCallback(function (PaymentInterface $synchronized, string $paymentId, mixed $credentials, ?string $externalId) use ($paynowStatuses, $exception, $result): string {
+            if ($exception instanceof PaynowException) {
                 throw $exception;
             }
 
@@ -211,7 +274,7 @@ final class NotifyPaymentRequestHandlerTest extends TestCase
             $details->recordStatus($paymentId, $status);
             $details->save();
 
-            return $changed && PaymentStatus::STATUS_CONFIRMED === $status ? PaymentStateApplierInterface::RESULT_COMPLETED : PaymentStateApplierInterface::RESULT_UNCHANGED;
+            return $result ?? ($changed && PaymentStatus::STATUS_CONFIRMED === $status ? PaymentStateApplierInterface::RESULT_COMPLETED : PaymentStateApplierInterface::RESULT_UNCHANGED);
         });
 
         $paymentRequestRepository = null;
@@ -227,7 +290,7 @@ final class NotifyPaymentRequestHandlerTest extends TestCase
             new CredentialsResolver(),
             new NotificationParser(new SignatureVerifier()),
             $synchronizer,
-            self::createStub(PaymentLockerInterface::class),
+            $locker ?? self::createStub(PaymentLockerInterface::class),
             new PaymentStateMachine(),
             $this->logger,
             $paymentRequestRepository,

@@ -25,7 +25,9 @@ proxy.
 W panelu Paynow ustaw adres notyfikacji `https://<twój-sklep>/payment-methods/<KOD_METODY_PŁATNOŚCI>`.
 Każda notyfikacja jest weryfikowana podpisem, a status płatności jest zawsze odczytywany ponownie z API Paynow.
 Wyłącz w panelu Paynow ponawianie odrzuconych lub nieudanych płatności: ponowienie tworzy nową płatność Paynow,
-której plugin nie wiąże z zamówieniem.
+której plugin nie wiąże z zamówieniem. Gdy klient po zapłacie w Paynow zmienił metodę płatności, potwierdzona
+płatność Paynow przywraca opłaconą metodę Paynow, zapisuje ostrzeżenie `paid_with_previous_payment_method` i loguje
+ostrzeżenie.
 
 Notyfikacje z brakującym lub niepoprawnym nagłówkiem `Signature` albo niepoprawnym body dostają HTTP 400 i nie są
 zapisywane. Notyfikacje, do których nie pasuje żadna płatność, dostają HTTP 404. Gdy metoda płatności nie ma danych

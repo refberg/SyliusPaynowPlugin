@@ -139,6 +139,33 @@ final class StatusPaymentRequestHandlerTest extends TestCase
         self::assertSame(['P-5', 'P-3', 'P-2'], $this->synchronized);
     }
 
+    #[TestWith([PaymentStateApplierInterface::RESULT_COMPLETED, true])]
+    #[TestWith([PaymentStateApplierInterface::RESULT_UNCHANGED, false])]
+    #[TestWith([PaymentStateApplierInterface::RESULT_WARNING, false])]
+    public function test_only_a_completed_payment_restores_the_paid_method(string $result, bool $restored): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::payment($method, ['P-1', 'P-2']);
+        $otherMethod = new PaymentMethod();
+        $otherMethod->setCode('BANK_TRANSFER');
+        $payment->setMethod($otherMethod);
+        $statusRequest = self::request($payment, $method, PaymentRequestInterface::ACTION_STATUS, PaymentRequestInterface::STATE_NEW, null);
+
+        $this->handle($statusRequest, [$statusRequest], ['P-1' => PaymentStatus::STATUS_CONFIRMED], results: ['P-1' => $result]);
+
+        self::assertSame(['P-2', 'P-1'], $this->synchronized);
+        self::assertSame($restored ? $method : $otherMethod, $payment->getMethod());
+        self::assertSame($restored ? [['type' => PaymentDetails::WARNING_PAYMENT_METHOD_CHANGED, 'payment_id' => 'P-1']] : [], PaymentDetails::of($payment)->warnings());
+        self::assertSame(PaymentStatus::STATUS_CONFIRMED, PaymentDetails::of($payment)->getStatus('P-1'));
+        self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $statusRequest->getState());
+        if ($restored) {
+            self::assertSame('warning', $this->logger->records[0]['level']);
+            self::assertSame(['payment_id' => 42, 'paynow_payment_id' => 'P-1', 'switched_to_method' => 'BANK_TRANSFER'], $this->logger->records[0]['context']);
+        } else {
+            self::assertSame([], $this->logger->records);
+        }
+    }
+
     public function test_paynow_error_fails_the_status_request_without_touching_capture_requests(): void
     {
         $method = self::paynowMethod();
@@ -195,14 +222,15 @@ final class StatusPaymentRequestHandlerTest extends TestCase
     /**
      * @param list<PaymentRequestInterface>|null $requests null runs the handler without a payment request repository
      * @param array<string, string> $paynowStatuses
+     * @param array<string, string> $results
      */
-    private function handle(PaymentRequestInterface $statusRequest, ?array $requests, array $paynowStatuses, ?PaynowApiException $exception = null): void
+    private function handle(PaymentRequestInterface $statusRequest, ?array $requests, array $paynowStatuses, ?PaynowApiException $exception = null, array $results = []): void
     {
         $paymentRequestProvider = self::createStub(PaymentRequestProviderInterface::class);
         $paymentRequestProvider->method('provide')->willReturn($statusRequest);
 
         $synchronizer = self::createStub(PaymentSynchronizerInterface::class);
-        $synchronizer->method('synchronize')->willReturnCallback(function (PaymentInterface $synchronized, string $paymentId) use ($paynowStatuses, $exception): string {
+        $synchronizer->method('synchronize')->willReturnCallback(function (PaymentInterface $synchronized, string $paymentId) use ($paynowStatuses, $exception, $results): string {
             if ($exception instanceof PaynowApiException) {
                 throw $exception;
             }
@@ -212,7 +240,7 @@ final class StatusPaymentRequestHandlerTest extends TestCase
             $details->recordStatus($paymentId, $paynowStatuses[$paymentId] ?? PaymentStatus::STATUS_NEW);
             $details->save();
 
-            return PaymentStateApplierInterface::RESULT_UNCHANGED;
+            return $results[$paymentId] ?? PaymentStateApplierInterface::RESULT_UNCHANGED;
         });
 
         $paymentRequestRepository = null;

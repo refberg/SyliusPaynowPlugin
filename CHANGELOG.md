@@ -18,6 +18,8 @@
   the raw body and the payment status is read from the Paynow API. An accepted notification is answered with HTTP 200,
   a wrong signature or body with HTTP 400 without storing anything, and a payment method without credentials
   with HTTP 503.
+- When the customer switched to another payment method after paying in Paynow, the confirmed Paynow payment sets
+  the payment method back to the Paynow method that was paid and records the `paid_with_previous_payment_method` warning.
 
 ### Changed
 - Requires `sylius/sylius` 2.2.15+ or 2.3.5+, the first versions with the fixes for the Sylius security advisories

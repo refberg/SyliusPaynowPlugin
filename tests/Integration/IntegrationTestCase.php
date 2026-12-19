@@ -27,6 +27,8 @@ use Symfony\Component\HttpFoundation\Response;
 use Tests\Refberg\SyliusPaynowPlugin\Support\FakePaynow;
 use function base64_encode;
 use function hash_hmac;
+use function is_array;
+use function json_decode;
 use function json_encode;
 use function parse_url;
 use function strtolower;
@@ -161,6 +163,34 @@ abstract class IntegrationTestCase extends WebTestCase
     }
 
     /**
+     * Creates an offline payment method available in the payment's channel, persisted but not flushed.
+     */
+    protected function createBankTransferMethod(PaymentInterface $payment): PaymentMethodInterface
+    {
+        $gatewayConfig = $this->factory('gateway_config')->createNew();
+        self::assertInstanceOf(GatewayConfigInterface::class, $gatewayConfig);
+        $gatewayConfig->setFactoryName('offline');
+        $gatewayConfig->setGatewayName('offline');
+
+        $method = $this->factory('payment_method')->createNew();
+        self::assertInstanceOf(PaymentMethodInterface::class, $method);
+        $method->setCode('BANK_TRANSFER');
+        $method->setCurrentLocale('en_US');
+        $method->setFallbackLocale('en_US');
+        $method->setName('Bank transfer');
+        $method->setEnabled(true);
+        $method->setGatewayConfig($gatewayConfig);
+        $channel = $payment->getOrder()?->getChannel();
+        self::assertInstanceOf(ChannelInterface::class, $channel);
+        $method->addChannel($channel);
+
+        $this->em()->persist($gatewayConfig);
+        $this->em()->persist($method);
+
+        return $method;
+    }
+
+    /**
      * Goes through the shop "pay" flow and returns the URL of the Paynow paywall.
      */
     protected function payInShop(): string
@@ -188,6 +218,25 @@ abstract class IntegrationTestCase extends WebTestCase
         return $this->client->getResponse();
     }
 
+    /**
+     * @param array<string, mixed> $body
+     *
+     * @return array<array-key, mixed>
+     */
+    protected function postPaymentRequest(array $body): array
+    {
+        $this->client->request(
+            'POST',
+            '/api/v2/shop/orders/order-token/payment-requests',
+            server: ['CONTENT_TYPE' => 'application/ld+json', 'HTTP_ACCEPT' => 'application/ld+json'],
+            content: json_encode($body, JSON_THROW_ON_ERROR),
+        );
+
+        $data = json_decode((string) $this->client->getResponse()->getContent(), true);
+
+        return is_array($data) ? $data : [];
+    }
+
     protected function notify(string $body, ?string $signature, string $methodCode = self::METHOD_CODE): Response
     {
         $server = ['CONTENT_TYPE' => 'application/json'];
@@ -204,14 +253,30 @@ abstract class IntegrationTestCase extends WebTestCase
      */
     protected function notifyPayment(string $paymentId, string $status = 'CONFIRMED'): Response
     {
-        $body = json_encode([
+        $body = self::notificationBody($paymentId, $this->externalId($paymentId), $status);
+
+        return $this->notify($body, self::signNotification($body));
+    }
+
+    protected static function notificationBody(string $paymentId, string $externalId, string $status): string
+    {
+        return json_encode([
             'paymentId' => $paymentId,
-            'externalId' => $this->paynow->payment($paymentId)['request']['externalId'] ?? null,
+            'externalId' => $externalId,
             'status' => $status,
             'modifiedAt' => '2026-11-22T10:00:00',
         ], JSON_THROW_ON_ERROR);
+    }
 
-        return $this->notify($body, self::signNotification($body));
+    /**
+     * externalId the plugin sent to Paynow when it created this payment.
+     */
+    protected function externalId(string $paymentId): string
+    {
+        $externalId = $this->paynow->payment($paymentId)['request']['externalId'] ?? null;
+        self::assertIsString($externalId);
+
+        return $externalId;
     }
 
     /**
@@ -248,6 +313,23 @@ abstract class IntegrationTestCase extends WebTestCase
         $requests = $repository->findBy(['action' => $action]);
 
         return $requests;
+    }
+
+    /**
+     * Reads a nested value from decoded JSON, failing the test when the path does not exist.
+     *
+     * @param array<array-key, mixed> $data
+     */
+    protected static function at(array $data, string ...$path): mixed
+    {
+        $value = $data;
+        foreach ($path as $key) {
+            self::assertIsArray($value);
+            self::assertArrayHasKey($key, $value);
+            $value = $value[$key];
+        }
+
+        return $value;
     }
 
     /**

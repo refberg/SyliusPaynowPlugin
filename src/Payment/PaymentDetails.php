@@ -30,6 +30,8 @@ final class PaymentDetails
 
     public const WARNING_LATE_PAYMENT = 'payment_completed_after_failure';
 
+    public const WARNING_PAYMENT_METHOD_CHANGED = 'paid_with_previous_payment_method';
+
     /** @var array<array-key, mixed> */
     private array $data;
 

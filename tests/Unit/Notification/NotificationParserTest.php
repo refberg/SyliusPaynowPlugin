@@ -91,6 +91,13 @@ final class NotificationParserTest extends TestCase
         self::assertSame(str_repeat('P', 64), self::parser()->parse($body, self::sign($body), self::credentials())?->paymentId);
     }
 
+    public function test_numeric_payment_id_and_external_id_are_read_as_strings(): void
+    {
+        $body = self::body(['paymentId' => 123, 'externalId' => 456]);
+
+        self::assertEquals(new Notification('123', '456'), self::parser()->parse($body, self::sign($body), self::credentials()));
+    }
+
     public function test_stored_payload_is_parsed_from_the_http_request_content_and_signature_header(): void
     {
         $parser = self::parser();

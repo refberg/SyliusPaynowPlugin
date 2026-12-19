@@ -12,6 +12,7 @@ use Refberg\SyliusPaynowPlugin\Config\CredentialsResolverInterface;
 use Refberg\SyliusPaynowPlugin\Config\InvalidConfigurationException;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentDetails;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentLockerInterface;
+use Refberg\SyliusPaynowPlugin\Payment\PaymentStateApplierInterface;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentSynchronizerInterface;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Bundle\PaymentBundle\Provider\PaymentRequestProviderInterface;
@@ -54,11 +55,14 @@ final readonly class StatusPaymentRequestHandler
         $payment = self::corePayment($paymentRequest);
 
         try {
-            $credentials = $this->credentialsResolver->resolve($paymentRequest->getMethod());
+            $method = $paymentRequest->getMethod();
+            $credentials = $this->credentialsResolver->resolve($method);
             $this->paymentLocker->lock($payment);
 
             foreach (array_slice(PaymentDetails::of($payment)->getOpenPaymentIds(), 0, self::MAX_CHECKED_PAYMENTS) as $paymentId) {
-                $this->synchronizer->synchronize($payment, $paymentId, $credentials);
+                if (PaymentStateApplierInterface::RESULT_COMPLETED === $this->synchronizer->synchronize($payment, $paymentId, $credentials)) {
+                    $this->restorePaidMethod($payment, $method, $paymentId);
+                }
             }
             $this->closeCaptureRequests($this->paymentRequestRepository, $payment);
         } catch (PaynowException|InvalidConfigurationException $exception) {

@@ -6,7 +6,9 @@ namespace Tests\Refberg\SyliusPaynowPlugin\Integration;
 
 use Doctrine\Persistence\ObjectRepository;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
+use Refberg\SyliusPaynowPlugin\Payment\PaymentDetails;
 use Refberg\SyliusPaynowPlugin\PaynowGateway;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
 use Symfony\Component\HttpFoundation\Response;
@@ -253,11 +255,7 @@ final class ShopPaymentFlowTest extends IntegrationTestCase
         $this->payInShop();
         [$paymentId] = $this->paynow->paymentIds();
         $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_CONFIRMED);
-        $body = json_encode([
-            'paymentId' => $paymentId,
-            'externalId' => $this->paynow->payment($paymentId)['request']['externalId'] ?? null,
-            'status' => PaymentStatus::STATUS_CONFIRMED,
-        ], JSON_THROW_ON_ERROR);
+        $body = self::notificationBody($paymentId, $this->externalId($paymentId), PaymentStatus::STATUS_CONFIRMED);
         [$sentBody, $signature] = $tamper($body, self::signNotification($body));
 
         self::assertSame(Response::HTTP_BAD_REQUEST, $this->notify($sentBody, $signature)->getStatusCode());
@@ -287,11 +285,26 @@ final class ShopPaymentFlowTest extends IntegrationTestCase
     public function test_signed_notification_for_an_unknown_payment_returns_404(): void
     {
         $this->createPlacedOrder();
-        $body = json_encode(['paymentId' => 'UNKNOWN-1', 'externalId' => '000000001-999999-abcdefabcdef', 'status' => 'CONFIRMED'], JSON_THROW_ON_ERROR);
+        $body = self::notificationBody('UNKNOWN-1', '000000001-999999-abcdefabcdef', PaymentStatus::STATUS_CONFIRMED);
 
         self::assertSame(Response::HTTP_NOT_FOUND, $this->notify($body, self::signNotification($body))->getStatusCode());
 
         self::assertCount(0, $this->paymentRequests(PaymentRequestInterface::ACTION_NOTIFY));
+    }
+
+    public function test_signed_notification_with_an_external_id_the_plugin_did_not_generate_returns_404(): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        [$paymentId] = $this->paynow->paymentIds();
+        $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_CONFIRMED);
+        $body = self::notificationBody($paymentId, 'order-000000001', PaymentStatus::STATUS_CONFIRMED);
+
+        self::assertSame(Response::HTTP_NOT_FOUND, $this->notify($body, self::signNotification($body))->getStatusCode());
+
+        self::assertSame('new', $this->reloadPayment($payment)->getState());
+        self::assertCount(0, $this->paymentRequests(PaymentRequestInterface::ACTION_NOTIFY));
+        self::assertCount(0, $this->paynow->requests('GET'));
     }
 
     public function test_notification_with_a_paynow_payment_not_linked_to_the_payment_fails_the_notify_request(): void
@@ -300,11 +313,7 @@ final class ShopPaymentFlowTest extends IntegrationTestCase
         $this->payInShop();
         [$paymentId] = $this->paynow->paymentIds();
         $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_CONFIRMED);
-        $body = json_encode([
-            'paymentId' => 'OTHER-PAYMENT',
-            'externalId' => $this->paynow->payment($paymentId)['request']['externalId'] ?? null,
-            'status' => PaymentStatus::STATUS_CONFIRMED,
-        ], JSON_THROW_ON_ERROR);
+        $body = self::notificationBody('OTHER-PAYMENT', $this->externalId($paymentId), PaymentStatus::STATUS_CONFIRMED);
 
         self::assertSame(Response::HTTP_OK, $this->notify($body, self::signNotification($body))->getStatusCode());
 
@@ -325,9 +334,89 @@ final class ShopPaymentFlowTest extends IntegrationTestCase
 
         self::assertGreaterThanOrEqual(500, $this->notifyPayment($paymentId)->getStatusCode());
         self::assertSame('new', $this->reloadPayment($payment)->getState());
+        $notifies = $this->paymentRequests(PaymentRequestInterface::ACTION_NOTIFY);
+        self::assertCount(1, $notifies);
+        self::assertSame(PaymentRequestInterface::STATE_NEW, $notifies[0]->getState());
 
         self::assertSame(Response::HTTP_OK, $this->notifyPayment($paymentId)->getStatusCode());
-        self::assertSame('completed', $this->reloadPayment($payment)->getState());
+        $payment = $this->reloadPayment($payment);
+        self::assertSame('completed', $payment->getState());
+        self::assertSame('paid', $payment->getOrder()?->getPaymentState());
+        self::assertSame($paymentId, PaymentDetails::of($payment)->getCompletedPaymentId());
+        $notifies = $this->paymentRequests(PaymentRequestInterface::ACTION_NOTIFY);
+        self::assertCount(2, $notifies);
+        self::assertSame(PaymentRequestInterface::STATE_NEW, $notifies[0]->getState());
+        self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $notifies[1]->getState());
+    }
+
+    #[TestWith(['notification'])]
+    #[TestWith(['return'])]
+    public function test_payment_made_in_paynow_after_the_customer_switched_payment_method_completes_it_with_a_warning(string $confirmedBy): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        [$paymentId] = $this->paynow->paymentIds();
+        $payment = $this->reloadPayment($payment);
+        $payment->setMethod($this->createBankTransferMethod($payment));
+        $this->em()->flush();
+
+        $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_CONFIRMED);
+        if ('notification' === $confirmedBy) {
+            self::assertSame(Response::HTTP_OK, $this->notifyPayment($paymentId)->getStatusCode());
+            self::assertTrue($this->returnFromPaynow($paymentId)->isRedirect());
+        } else {
+            self::assertTrue($this->returnFromPaynow($paymentId)->isRedirect());
+            self::assertSame(Response::HTTP_OK, $this->notifyPayment($paymentId)->getStatusCode());
+        }
+
+        $payment = $this->reloadPayment($payment);
+        self::assertSame('completed', $payment->getState());
+        self::assertSame(self::METHOD_CODE, $payment->getMethod()?->getCode());
+        $details = PaymentDetails::of($payment);
+        self::assertSame($paymentId, $details->getCompletedPaymentId());
+        self::assertSame([['type' => PaymentDetails::WARNING_PAYMENT_METHOD_CHANGED, 'payment_id' => $paymentId]], $details->warnings());
+    }
+
+    #[TestWith(['notification'])]
+    #[TestWith(['return'])]
+    public function test_pending_paynow_payment_after_the_customer_switched_payment_method_keeps_the_new_method(string $checkedBy): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        [$paymentId] = $this->paynow->paymentIds();
+        $payment = $this->reloadPayment($payment);
+        $payment->setMethod($this->createBankTransferMethod($payment));
+        $this->em()->flush();
+
+        $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_PENDING);
+        if ('notification' === $checkedBy) {
+            self::assertSame(Response::HTTP_OK, $this->notifyPayment($paymentId, PaymentStatus::STATUS_PENDING)->getStatusCode());
+        } else {
+            self::assertTrue($this->returnFromPaynow($paymentId)->isRedirect());
+        }
+
+        $payment = $this->reloadPayment($payment);
+        self::assertSame('new', $payment->getState());
+        self::assertSame('BANK_TRANSFER', $payment->getMethod()?->getCode());
+        self::assertSame([], PaymentDetails::of($payment)->warnings());
+    }
+
+    public function test_payment_made_in_the_old_paynow_payment_after_switching_to_another_paynow_method_restores_the_paid_method(): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        [$paymentId] = $this->paynow->paymentIds();
+        $payment = $this->reloadPayment($payment);
+        $payment->setMethod($this->createPaynowMethod('PAYNOW2'));
+        $this->em()->flush();
+
+        $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_CONFIRMED);
+        self::assertTrue($this->returnFromPaynow($paymentId)->isRedirect());
+
+        $payment = $this->reloadPayment($payment);
+        self::assertSame('completed', $payment->getState());
+        self::assertSame(self::METHOD_CODE, $payment->getMethod()?->getCode());
+        self::assertSame([['type' => PaymentDetails::WARNING_PAYMENT_METHOD_CHANGED, 'payment_id' => $paymentId]], PaymentDetails::of($payment)->warnings());
     }
 
     public function test_notification_for_a_method_without_credentials_returns_503_so_paynow_retries(): void
@@ -338,11 +427,7 @@ final class ShopPaymentFlowTest extends IntegrationTestCase
         $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_CONFIRMED);
         $this->createPaynowMethod('PAYNOW_EMPTY')->getGatewayConfig()?->setConfig([PaynowGateway::CONFIG_ENVIRONMENT => 'sandbox']);
         $this->em()->flush();
-        $body = json_encode([
-            'paymentId' => $paymentId,
-            'externalId' => $this->paynow->payment($paymentId)['request']['externalId'] ?? null,
-            'status' => PaymentStatus::STATUS_CONFIRMED,
-        ], JSON_THROW_ON_ERROR);
+        $body = self::notificationBody($paymentId, $this->externalId($paymentId), PaymentStatus::STATUS_CONFIRMED);
 
         self::assertSame(Response::HTTP_SERVICE_UNAVAILABLE, $this->notify($body, self::signNotification($body), 'PAYNOW_EMPTY')->getStatusCode());
 

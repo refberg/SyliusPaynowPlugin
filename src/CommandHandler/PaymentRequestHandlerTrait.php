@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace Refberg\SyliusPaynowPlugin\CommandHandler;
 
 use LogicException;
+use Psr\Log\LoggerInterface;
 use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentDetails;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Component\Core\Model\PaymentInterface;
+use Sylius\Component\Payment\Model\PaymentMethodInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
 use Sylius\Component\Payment\PaymentRequestTransitions;
 use Sylius\Component\Payment\Repository\PaymentRequestRepositoryInterface;
@@ -19,6 +21,7 @@ use function is_string;
  * @internal
  *
  * @property StateMachineInterface $stateMachine
+ * @property LoggerInterface $logger
  */
 trait PaymentRequestHandlerTrait
 {
@@ -74,6 +77,27 @@ trait PaymentRequestHandlerTrait
                 $this->transitionRequest($captureRequest, PaymentRequestTransitions::TRANSITION_FAIL);
             }
         }
+    }
+
+    // Refunds from Sylius use the payment's method, so it must be the Paynow method that was paid.
+    private function restorePaidMethod(PaymentInterface $payment, PaymentMethodInterface $method, string $paymentId): void
+    {
+        if ($payment->getMethod() === $method) {
+            return;
+        }
+
+        $previousMethod = $payment->getMethod();
+        $payment->setMethod($method);
+
+        // The applier saved its own details; a fresh read keeps completed_payment_id.
+        $completedDetails = PaymentDetails::of($payment);
+        $completedDetails->addWarning(PaymentDetails::WARNING_PAYMENT_METHOD_CHANGED, $paymentId);
+        $completedDetails->save();
+        $this->logger->warning('Paynow paid the payment after the customer switched to another payment method; the Paynow method was restored.', [
+            'payment_id' => $payment->getId(),
+            'paynow_payment_id' => $paymentId,
+            'switched_to_method' => $previousMethod?->getCode(),
+        ]);
     }
 
     private static function corePayment(PaymentRequestInterface $paymentRequest): PaymentInterface

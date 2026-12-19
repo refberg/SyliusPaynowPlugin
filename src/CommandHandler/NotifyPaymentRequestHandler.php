@@ -14,6 +14,7 @@ use Refberg\SyliusPaynowPlugin\Notification\Notification;
 use Refberg\SyliusPaynowPlugin\Notification\NotificationParserInterface;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentDetails;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentLockerInterface;
+use Refberg\SyliusPaynowPlugin\Payment\PaymentStateApplierInterface;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentSynchronizerInterface;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Bundle\PaymentBundle\Provider\PaymentRequestProviderInterface;
@@ -57,7 +58,8 @@ final readonly class NotifyPaymentRequestHandler
         $payment = self::corePayment($paymentRequest);
 
         try {
-            $credentials = $this->credentialsResolver->resolve($paymentRequest->getMethod());
+            $method = $paymentRequest->getMethod();
+            $credentials = $this->credentialsResolver->resolve($method);
         } catch (InvalidConfigurationException $exception) {
             $this->failRequest($paymentRequest, $exception->getMessage());
 
@@ -98,6 +100,9 @@ final readonly class NotifyPaymentRequestHandler
             return;
         }
 
+        if (PaymentStateApplierInterface::RESULT_COMPLETED === $result) {
+            $this->restorePaidMethod($payment, $method, $notification->paymentId);
+        }
         $this->closeCaptureRequests($this->paymentRequestRepository, $payment, $notification->paymentId);
 
         $this->completeRequest($paymentRequest, [
