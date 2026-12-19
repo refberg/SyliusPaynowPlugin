@@ -23,3 +23,6 @@
 - Requires `sylius/sylius` 2.2.15+ or 2.3.5+, the first versions with the fixes for the Sylius security advisories
   GHSA-qf53-r587-295p, GHSA-vhpc-rcxq-vfgr and GHSA-fpgw-g9hj-m43q of 2026-11-18 and GHSA-rqvj-fxpc-7jc4 of 2026-12-17
   (Composer refuses to install the vulnerable versions).
+- Conflicts with API Platform 5.1+ (`api-platform/metadata`): with it the Symfony container of Sylius 2.3.5 is invalid
+  (the Sylius IRI converter does not implement `ApiPlatform\Metadata\UriVariablesFromIriInterface`). The conflict will
+  be removed once Sylius releases a fix.
