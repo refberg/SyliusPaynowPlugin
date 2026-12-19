@@ -44,6 +44,25 @@ final class PaymentDetailsTest extends TestCase
         self::assertSame('P-1', $read->getCurrentPaymentId());
     }
 
+    public function test_payment_keeps_the_code_of_the_method_that_created_it(): void
+    {
+        $payment = new Payment();
+        $details = PaymentDetails::of($payment);
+        $details->addPayment('WITH_CODE', 'order-1-aaaaaaaaaaaa', 1500, 'PLN', PaymentStatus::STATUS_NEW, 'PAYNOW');
+        $details->addPayment('WITHOUT_CODE', 'order-1-bbbbbbbbbbbb', 1500, 'PLN', PaymentStatus::STATUS_NEW);
+        $details->save();
+
+        $read = PaymentDetails::of($payment);
+        self::assertSame('PAYNOW', $read->getMethodCode('WITH_CODE'));
+        self::assertNull($read->getMethodCode('WITHOUT_CODE'));
+        self::assertNull($read->getMethodCode('UNKNOWN'));
+        $stored = $payment->getDetails()[PaynowGateway::DETAILS_KEY] ?? null;
+        self::assertIsArray($stored);
+        self::assertIsArray($stored['payments'] ?? null);
+        self::assertIsArray($stored['payments']['WITHOUT_CODE'] ?? null);
+        self::assertArrayNotHasKey('method_code', $stored['payments']['WITHOUT_CODE']);
+    }
+
     public function test_next_payment_becomes_current_and_keeps_the_previous_one(): void
     {
         $details = PaymentDetails::of(new Payment());

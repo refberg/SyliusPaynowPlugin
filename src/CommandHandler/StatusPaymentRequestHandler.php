@@ -16,7 +16,9 @@ use Refberg\SyliusPaynowPlugin\Payment\PaymentStateApplierInterface;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentSynchronizerInterface;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Bundle\PaymentBundle\Provider\PaymentRequestProviderInterface;
+use Sylius\Component\Payment\Model\PaymentMethodInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
+use Sylius\Component\Payment\Repository\PaymentMethodRepositoryInterface;
 use Sylius\Component\Payment\Repository\PaymentRequestRepositoryInterface;
 use function array_slice;
 
@@ -37,6 +39,7 @@ final readonly class StatusPaymentRequestHandler
 
     /**
      * @param PaymentRequestRepositoryInterface<PaymentRequestInterface>|null $paymentRequestRepository
+     * @param PaymentMethodRepositoryInterface<PaymentMethodInterface>|null $paymentMethodRepository
      */
     public function __construct(
         private PaymentRequestProviderInterface $paymentRequestProvider,
@@ -46,6 +49,7 @@ final readonly class StatusPaymentRequestHandler
         private StateMachineInterface $stateMachine,
         private LoggerInterface $logger = new NullLogger(),
         private ?PaymentRequestRepositoryInterface $paymentRequestRepository = null,
+        private ?PaymentMethodRepositoryInterface $paymentMethodRepository = null,
     ) {
     }
 
@@ -59,9 +63,23 @@ final readonly class StatusPaymentRequestHandler
             $credentials = $this->credentialsResolver->resolve($method);
             $this->paymentLocker->lock($payment);
 
-            foreach (array_slice(PaymentDetails::of($payment)->getOpenPaymentIds(), 0, self::MAX_CHECKED_PAYMENTS) as $paymentId) {
-                if (PaymentStateApplierInterface::RESULT_COMPLETED === $this->synchronizer->synchronize($payment, $paymentId, $credentials)) {
-                    $this->restorePaidMethod($payment, $method, $paymentId);
+            $details = PaymentDetails::of($payment);
+            foreach (array_slice($details->getOpenPaymentIds(), 0, self::MAX_CHECKED_PAYMENTS) as $paymentId) {
+                $paynowPaymentMethod = $this->methodOfPaynowPayment($this->paymentMethodRepository, $details, $paymentId, $method);
+
+                try {
+                    $paymentCredentials = $paynowPaymentMethod === $method ? $credentials : $this->credentialsResolver->resolve($paynowPaymentMethod);
+                } catch (InvalidConfigurationException $exception) {
+                    $this->logger->warning('Skipped Paynow payment status check: the payment method that created the Paynow payment is not usable.', [
+                        'payment_id' => $payment->getId(),
+                        'paynow_payment_id' => $paymentId,
+                        'reason' => $exception->getMessage(),
+                    ]);
+
+                    continue;
+                }
+                if (PaymentStateApplierInterface::RESULT_COMPLETED === $this->synchronizer->synchronize($payment, $paymentId, $paymentCredentials)) {
+                    $this->restorePaidMethod($payment, $paynowPaymentMethod, $paymentId);
                 }
             }
             $this->closeCaptureRequests($this->paymentRequestRepository, $payment);

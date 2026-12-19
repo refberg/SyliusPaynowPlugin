@@ -86,6 +86,7 @@ final class CapturePaymentRequestHandlerTest extends TestCase
         self::assertSame(1500, $details->getAmount($paymentId));
         self::assertSame('PLN', $details->getCurrency($paymentId));
         self::assertSame('NEW', $details->getStatus($paymentId));
+        self::assertSame('PAYNOW', $details->getMethodCode($paymentId));
 
         // Creating a Paynow payment is not a proof of payment.
         self::assertSame(PaymentInterface::STATE_NEW, $this->payment->getState());

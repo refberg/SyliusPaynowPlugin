@@ -11,6 +11,7 @@ use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
 use Refberg\SyliusPaynowPlugin\Command\StatusPaymentRequest;
 use Refberg\SyliusPaynowPlugin\CommandHandler\StatusPaymentRequestHandler;
 use Refberg\SyliusPaynowPlugin\Config\CredentialsResolver;
+use Refberg\SyliusPaynowPlugin\Config\PaynowCredentials;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentDetails;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentLockerInterface;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentStateApplierInterface;
@@ -21,8 +22,10 @@ use Sylius\Bundle\PayumBundle\Model\GatewayConfig;
 use Sylius\Component\Core\Model\Payment;
 use Sylius\Component\Core\Model\PaymentMethod;
 use Sylius\Component\Payment\Model\PaymentInterface;
+use Sylius\Component\Payment\Model\PaymentMethodInterface;
 use Sylius\Component\Payment\Model\PaymentRequest;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
+use Sylius\Component\Payment\Repository\PaymentMethodRepositoryInterface;
 use Sylius\Component\Payment\Repository\PaymentRequestRepositoryInterface;
 use Tests\Refberg\SyliusPaynowPlugin\Support\FakePaynow;
 use Tests\Refberg\SyliusPaynowPlugin\Support\MemoryLogger;
@@ -38,6 +41,9 @@ final class StatusPaymentRequestHandlerTest extends TestCase
 
     /** @var list<string> */
     private array $synchronized = [];
+
+    /** @var array<string, string> */
+    private array $checkedWithApiKeys = [];
 
     protected function setUp(): void
     {
@@ -184,6 +190,79 @@ final class StatusPaymentRequestHandlerTest extends TestCase
         self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $statusRequest->getState());
     }
 
+    public function test_each_open_payment_is_checked_with_the_method_that_created_it_and_that_method_is_restored(): void
+    {
+        $paidMethod = self::paynowMethod();
+        $method = self::otherShopMethod();
+        $payment = self::payment($method, []);
+        $details = PaymentDetails::of($payment);
+        $details->addPayment('P-1', 'order-42-aaaaaaaaaaaa', 1500, 'PLN', PaymentStatus::STATUS_NEW, 'PAYNOW');
+        $details->addPayment('P-2', 'order-42-bbbbbbbbbbbb', 1500, 'PLN', PaymentStatus::STATUS_NEW, 'PAYNOW2');
+        $details->save();
+        $statusRequest = self::request($payment, $method, PaymentRequestInterface::ACTION_STATUS, PaymentRequestInterface::STATE_NEW, null);
+        $paymentMethodRepository = $this->createMock(PaymentMethodRepositoryInterface::class);
+        $paymentMethodRepository->expects(self::once())->method('findOneBy')->with(['code' => 'PAYNOW'])->willReturn($paidMethod);
+
+        $this->handle($statusRequest, [$statusRequest], ['P-1' => PaymentStatus::STATUS_CONFIRMED], results: ['P-1' => PaymentStateApplierInterface::RESULT_COMPLETED], paymentMethodRepository: $paymentMethodRepository);
+
+        self::assertSame(['P-2' => FakePaynow::OTHER_API_KEY, 'P-1' => FakePaynow::API_KEY], $this->checkedWithApiKeys);
+        self::assertSame($paidMethod, $payment->getMethod());
+        self::assertSame([['type' => PaymentDetails::WARNING_PAYMENT_METHOD_CHANGED, 'payment_id' => 'P-1']], PaymentDetails::of($payment)->warnings());
+        self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $statusRequest->getState());
+    }
+
+    #[TestWith([null, true])]
+    #[TestWith(['PAYNOW', false])]
+    #[TestWith(['UNKNOWN', true])]
+    public function test_payment_without_a_known_creating_method_is_checked_with_the_request_method(?string $methodCode, bool $withRepository): void
+    {
+        $method = self::otherShopMethod();
+        $payment = self::payment($method, []);
+        $details = PaymentDetails::of($payment);
+        $details->addPayment('P-1', 'order-42-aaaaaaaaaaaa', 1500, 'PLN', PaymentStatus::STATUS_NEW, $methodCode);
+        $details->save();
+        $otherMethod = new PaymentMethod();
+        $otherMethod->setCode('BANK_TRANSFER');
+        $payment->setMethod($otherMethod);
+        $statusRequest = self::request($payment, $method, PaymentRequestInterface::ACTION_STATUS, PaymentRequestInterface::STATE_NEW, null);
+        $paymentMethodRepository = null;
+        if ($withRepository) {
+            $paymentMethodRepository = self::createStub(PaymentMethodRepositoryInterface::class);
+            $paymentMethodRepository->method('findOneBy')->willReturn(null);
+        }
+
+        $this->handle($statusRequest, [$statusRequest], ['P-1' => PaymentStatus::STATUS_CONFIRMED], results: ['P-1' => PaymentStateApplierInterface::RESULT_COMPLETED], paymentMethodRepository: $paymentMethodRepository);
+
+        self::assertSame(['P-1' => FakePaynow::OTHER_API_KEY], $this->checkedWithApiKeys);
+        self::assertSame($method, $payment->getMethod());
+    }
+
+    public function test_newest_open_payment_of_an_unconfigured_method_is_skipped_and_the_older_payments_are_checked(): void
+    {
+        $unconfiguredMethod = self::paynowMethod([PaynowGateway::CONFIG_ENVIRONMENT => 'sandbox']);
+        $method = self::otherShopMethod();
+        $payment = self::payment($method, []);
+        $details = PaymentDetails::of($payment);
+        $details->addPayment('P-1', 'order-42-aaaaaaaaaaaa', 1500, 'PLN', PaymentStatus::STATUS_NEW, 'PAYNOW2');
+        $details->addPayment('P-2', 'order-42-bbbbbbbbbbbb', 1500, 'PLN', PaymentStatus::STATUS_NEW, 'PAYNOW');
+        $details->save();
+        $statusRequest = self::request($payment, $method, PaymentRequestInterface::ACTION_STATUS, PaymentRequestInterface::STATE_NEW, null);
+        $paymentMethodRepository = self::createStub(PaymentMethodRepositoryInterface::class);
+        $paymentMethodRepository->method('findOneBy')->willReturn($unconfiguredMethod);
+
+        $this->handle($statusRequest, [$statusRequest], [], paymentMethodRepository: $paymentMethodRepository);
+
+        self::assertSame(['P-1'], $this->synchronized);
+        self::assertSame([[
+            'level' => 'warning',
+            'message' => 'Skipped Paynow payment status check: the payment method that created the Paynow payment is not usable.',
+            'context' => ['payment_id' => 42, 'paynow_payment_id' => 'P-2', 'reason' => 'Payment method "PAYNOW" is missing the Paynow "api_key" setting.'],
+        ]], $this->logger->records);
+        $this->assertLogHasNoSecrets();
+        self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $statusRequest->getState());
+        self::assertSame($method, $payment->getMethod());
+    }
+
     public function test_paynow_error_fails_the_status_request_without_touching_capture_requests(): void
     {
         $method = self::paynowMethod();
@@ -241,19 +320,28 @@ final class StatusPaymentRequestHandlerTest extends TestCase
      * @param list<PaymentRequestInterface>|null $requests null runs the handler without a payment request repository
      * @param array<string, string> $paynowStatuses
      * @param array<string, string> $results
+     * @param PaymentMethodRepositoryInterface<PaymentMethodInterface>|null $paymentMethodRepository
      */
-    private function handle(PaymentRequestInterface $statusRequest, ?array $requests, array $paynowStatuses, ?PaynowApiException $exception = null, array $results = [], ?PaymentLockerInterface $locker = null): void
-    {
+    private function handle(
+        PaymentRequestInterface $statusRequest,
+        ?array $requests,
+        array $paynowStatuses,
+        ?PaynowApiException $exception = null,
+        array $results = [],
+        ?PaymentLockerInterface $locker = null,
+        ?PaymentMethodRepositoryInterface $paymentMethodRepository = null,
+    ): void {
         $paymentRequestProvider = self::createStub(PaymentRequestProviderInterface::class);
         $paymentRequestProvider->method('provide')->willReturn($statusRequest);
 
         $synchronizer = self::createStub(PaymentSynchronizerInterface::class);
-        $synchronizer->method('synchronize')->willReturnCallback(function (PaymentInterface $synchronized, string $paymentId) use ($paynowStatuses, $exception, $results): string {
+        $synchronizer->method('synchronize')->willReturnCallback(function (PaymentInterface $synchronized, string $paymentId, PaynowCredentials $credentials) use ($paynowStatuses, $exception, $results): string {
             if ($exception instanceof PaynowApiException) {
                 throw $exception;
             }
 
             $this->synchronized[] = $paymentId;
+            $this->checkedWithApiKeys[$paymentId] = $credentials->apiKey;
             $details = PaymentDetails::of($synchronized);
             $details->recordStatus($paymentId, $paynowStatuses[$paymentId] ?? PaymentStatus::STATUS_NEW);
             $details->save();
@@ -277,6 +365,7 @@ final class StatusPaymentRequestHandlerTest extends TestCase
             new PaymentStateMachine(),
             $this->logger,
             $paymentRequestRepository,
+            $paymentMethodRepository,
         );
 
         $handler(new StatusPaymentRequest('3f2504e0-4f89-11d3-9a0c-0305e82c3301'));
@@ -292,7 +381,7 @@ final class StatusPaymentRequestHandlerTest extends TestCase
     /**
      * @param array<string, string>|null $config
      */
-    private static function paynowMethod(?array $config = null): PaymentMethod
+    private static function paynowMethod(?array $config = null, string $code = 'PAYNOW'): PaymentMethod
     {
         $gatewayConfig = new GatewayConfig();
         $gatewayConfig->setFactoryName(PaynowGateway::FACTORY_NAME);
@@ -303,10 +392,19 @@ final class StatusPaymentRequestHandlerTest extends TestCase
             PaynowGateway::CONFIG_SIGNATURE_KEY => FakePaynow::SIGNATURE_KEY,
         ]);
         $method = new PaymentMethod();
-        $method->setCode('PAYNOW');
+        $method->setCode($code);
         $method->setGatewayConfig($gatewayConfig);
 
         return $method;
+    }
+
+    private static function otherShopMethod(): PaymentMethod
+    {
+        return self::paynowMethod([
+            PaynowGateway::CONFIG_ENVIRONMENT => 'sandbox',
+            PaynowGateway::CONFIG_API_KEY => FakePaynow::OTHER_API_KEY,
+            PaynowGateway::CONFIG_SIGNATURE_KEY => FakePaynow::OTHER_SIGNATURE_KEY,
+        ], 'PAYNOW2');
     }
 
     /**

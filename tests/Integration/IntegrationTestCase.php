@@ -135,7 +135,7 @@ abstract class IntegrationTestCase extends WebTestCase
     /**
      * Creates a Paynow payment method, persisted but not flushed.
      */
-    protected function createPaynowMethod(string $code): PaymentMethodInterface
+    protected function createPaynowMethod(string $code, string $apiKey = self::API_KEY, string $signatureKey = self::SIGNATURE_KEY): PaymentMethodInterface
     {
         $gatewayConfig = $this->factory('gateway_config')->createNew();
         self::assertInstanceOf(GatewayConfigInterface::class, $gatewayConfig);
@@ -143,8 +143,8 @@ abstract class IntegrationTestCase extends WebTestCase
         $gatewayConfig->setGatewayName(strtolower($code));
         $gatewayConfig->setConfig([
             PaynowGateway::CONFIG_ENVIRONMENT => 'sandbox',
-            PaynowGateway::CONFIG_API_KEY => self::API_KEY,
-            PaynowGateway::CONFIG_SIGNATURE_KEY => self::SIGNATURE_KEY,
+            PaynowGateway::CONFIG_API_KEY => $apiKey,
+            PaynowGateway::CONFIG_SIGNATURE_KEY => $signatureKey,
         ]);
         if ($gatewayConfig instanceof GatewayConfig) {
             $gatewayConfig->setUsePayum(false);

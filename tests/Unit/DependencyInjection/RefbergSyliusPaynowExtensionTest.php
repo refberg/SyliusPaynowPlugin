@@ -141,6 +141,7 @@ final class RefbergSyliusPaynowExtensionTest extends TestCase
         self::assertEquals(new Reference(PaymentSynchronizerInterface::class), $handler->getArgument(2));
         self::assertEquals(new Reference(PaymentLockerInterface::class), $handler->getArgument(3));
         self::assertEquals(new Reference('sylius.repository.payment_request'), $handler->getArgument('$paymentRequestRepository'));
+        self::assertEquals(new Reference('sylius.repository.payment_method'), $handler->getArgument('$paymentMethodRepository'));
 
         $commandProvider = $container->getDefinition('refberg_paynow.command_provider.status');
         self::assertSame([StatusPaymentRequest::class], $commandProvider->getArguments());
@@ -182,6 +183,7 @@ final class RefbergSyliusPaynowExtensionTest extends TestCase
         self::assertEquals(new Reference(PaymentLockerInterface::class), $handler->getArgument(3));
         self::assertEquals(new Reference('sylius_abstraction.state_machine'), $handler->getArgument(4));
         self::assertEquals(new Reference('logger', ContainerBuilder::IGNORE_ON_INVALID_REFERENCE), $handler->getArgument(5));
+        self::assertEquals(new Reference('sylius.repository.payment_method'), $handler->getArgument('$paymentMethodRepository'));
 
         $commandProvider = $container->getDefinition('refberg_paynow.command_provider.cancel');
         self::assertSame([CancelPaymentRequest::class], $commandProvider->getArguments());

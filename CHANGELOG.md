@@ -48,6 +48,8 @@
   be removed once Sylius releases a fix.
 - `PaymentTransitionListener` has a new optional last constructor argument (`EntityManagerInterface`; without it
   the stored payment state is not checked).
+- `PaymentDetails::addPayment()` has a new optional last argument `?string $methodCode`, stored as `method_code`
+  of the Paynow payment and read by `PaymentDetails::getMethodCode()`.
 
 ### Fixed
 - Cancelling a Paynow payment in Sylius while a Paynow notification changes the same payment no longer overwrites
@@ -58,3 +60,12 @@
   a paid payment protects the order from that run: otherwise the order stays in `awaiting_payment`, so the next run
   cancels it. A refund in Sylius racing another refund of the same payment may now fail the same way (HTTP 409)
   instead of completing without calling Paynow; the payment stays `refunded` either way.
+- The status check (the customer's return from Paynow or the `status` payment request through the API) and the
+  cancellation read and expire each Paynow payment with the credentials of the Paynow method that created it, and
+  a confirmed Paynow payment restores that method on the payment. Before, the method of the payment request was used
+  for all Paynow payments of the payment, so after a switch between two Paynow methods a confirmed Paynow payment of
+  the first method failed the status check (another Paynow shop) or was completed without restoring its method and
+  without the `paid_with_previous_payment_method` warning (the same Paynow shop), and the cancellation could not
+  expire it. Paynow payments created before the plugin stored their method, and Paynow payments whose method was
+  deleted, are handled as before. A Paynow payment whose method is no longer a configured Paynow method is skipped
+  by the status check with a warning in the log, and is not expired by the cancellation, which logs an error and fails.

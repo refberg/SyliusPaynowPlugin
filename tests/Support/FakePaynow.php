@@ -50,7 +50,14 @@ final class FakePaynow
 
     public const SIGNATURE_KEY = 'b305b996-bca5-4404-a0b7-2ccea3d2b64b';
 
-    /** @var array<string, array{paymentId: string, status: string, idempotencyKey: string, request: array<array-key, mixed>}> */
+    /** Keys of another Paynow shop. */
+    public const OTHER_API_KEY = '5a1e3d2c-8f4b-4c6d-9e7a-0b1c2d3e4f50';
+
+    public const OTHER_SIGNATURE_KEY = 'c7d8e9f0-1a2b-4c3d-8e4f-5a6b7c8d9e0f';
+
+    private const SIGNATURE_KEYS = [self::API_KEY => self::SIGNATURE_KEY, self::OTHER_API_KEY => self::OTHER_SIGNATURE_KEY];
+
+    /** @var array<string, array{paymentId: string, status: string, idempotencyKey: string, apiKey: string, request: array<array-key, mixed>}> */
     private array $payments = [];
 
     /** @var array<string, array{refundId: string, paymentId: string, status: string, idempotencyKey: string, request: array<array-key, mixed>}> */
@@ -87,11 +94,12 @@ final class FakePaynow
         $this->requests[] = ['method' => $method, 'path' => $path, 'body' => $body, 'headers' => $headers];
 
         $idempotencyKey = $headers['idempotency-key'] ?? '';
+        $apiKey = $headers['api-key'] ?? '';
         if (
-            self::API_KEY !== ($headers['api-key'] ?? null) ||
+            !isset(self::SIGNATURE_KEYS[$apiKey]) ||
             '' === $idempotencyKey ||
             strlen($idempotencyKey) > 45 ||
-            self::sign($idempotencyKey, $body) !== ($headers['signature'] ?? null)
+            self::sign($idempotencyKey, $body, $apiKey, self::SIGNATURE_KEYS[$apiKey]) !== ($headers['signature'] ?? null)
         ) {
             return self::error(401, 'UNAUTHORIZED', 'Unauthorized access');
         }
@@ -105,11 +113,11 @@ final class FakePaynow
         }
 
         return match (true) {
-            'POST' === $method && '/v3/payments' === $path => $this->createPayment($body, $idempotencyKey),
-            'GET' === $method && 1 === preg_match('#^/v3/payments/([^/]+)/status$#', $path, $matches) => $this->status($matches[1]),
-            'PATCH' === $method && 1 === preg_match('#^/v3/payments/([^/]+)/expire$#', $path, $matches) => $this->expire($matches[1], $body),
-            'POST' === $method && 1 === preg_match('#^/v3/payments/([^/]+)/refunds$#', $path, $matches) => $this->createRefund($matches[1], $body, $idempotencyKey),
-            'GET' === $method && 1 === preg_match('#^/v3/refunds/([^/]+)/status$#', $path, $matches) => $this->refundStatus($matches[1]),
+            'POST' === $method && '/v3/payments' === $path => $this->createPayment($body, $idempotencyKey, $apiKey),
+            'GET' === $method && 1 === preg_match('#^/v3/payments/([^/]+)/status$#', $path, $matches) => $this->status($matches[1], $apiKey),
+            'PATCH' === $method && 1 === preg_match('#^/v3/payments/([^/]+)/expire$#', $path, $matches) => $this->expire($matches[1], $body, $apiKey),
+            'POST' === $method && 1 === preg_match('#^/v3/payments/([^/]+)/refunds$#', $path, $matches) => $this->createRefund($matches[1], $body, $idempotencyKey, $apiKey),
+            'GET' === $method && 1 === preg_match('#^/v3/refunds/([^/]+)/status$#', $path, $matches) => $this->refundStatus($matches[1], $apiKey),
             default => self::error(404, 'NOT_FOUND', 'Not found'),
         };
     }
@@ -129,7 +137,7 @@ final class FakePaynow
     }
 
     /**
-     * @return array{paymentId: string, status: string, idempotencyKey: string, request: array<array-key, mixed>}
+     * @return array{paymentId: string, status: string, idempotencyKey: string, apiKey: string, request: array<array-key, mixed>}
      */
     public function payment(string $paymentId): array
     {
@@ -205,7 +213,7 @@ final class FakePaynow
         return base64_encode(hash_hmac('sha256', $payload, $signatureKey, true));
     }
 
-    private function createPayment(string $body, string $idempotencyKey): MockResponse
+    private function createPayment(string $body, string $idempotencyKey, string $apiKey): MockResponse
     {
         foreach ($this->payments as $payment) {
             if ($payment['idempotencyKey'] === $idempotencyKey) {
@@ -227,7 +235,7 @@ final class FakePaynow
         }
 
         $paymentId = sprintf('FAKE-PAY-%06d', ++$this->counter);
-        $this->payments[$paymentId] = ['paymentId' => $paymentId, 'status' => 'NEW', 'idempotencyKey' => $idempotencyKey, 'request' => $data];
+        $this->payments[$paymentId] = ['paymentId' => $paymentId, 'status' => 'NEW', 'idempotencyKey' => $idempotencyKey, 'apiKey' => $apiKey, 'request' => $data];
 
         return $this->created($paymentId);
     }
@@ -241,9 +249,9 @@ final class FakePaynow
         ]);
     }
 
-    private function status(string $paymentId): MockResponse
+    private function status(string $paymentId, string $apiKey): MockResponse
     {
-        if (!isset($this->payments[$paymentId])) {
+        if (!$this->hasPayment($paymentId, $apiKey)) {
             return self::error(404, 'NOT_FOUND', 'Payment not found');
         }
 
@@ -254,9 +262,9 @@ final class FakePaynow
      * The docs list the statuses that can be expired, but not the response: the empty 200 and the 400 for
      * CONFIRMED or ABANDONED are assumptions to check in the sandbox.
      */
-    private function expire(string $paymentId, string $body): MockResponse
+    private function expire(string $paymentId, string $body, string $apiKey): MockResponse
     {
-        if (!isset($this->payments[$paymentId])) {
+        if (!$this->hasPayment($paymentId, $apiKey)) {
             return self::error(404, 'NOT_FOUND', 'Payment not found');
         }
 
@@ -278,7 +286,7 @@ final class FakePaynow
     /**
      * The docs show the 2xx response body only: 201, the 400 errors and their error types are assumptions to check in the sandbox.
      */
-    private function createRefund(string $paymentId, string $body, string $idempotencyKey): MockResponse
+    private function createRefund(string $paymentId, string $body, string $idempotencyKey, string $apiKey): MockResponse
     {
         foreach ($this->refunds as $refund) {
             if ($refund['idempotencyKey'] === $idempotencyKey) {
@@ -286,7 +294,7 @@ final class FakePaynow
             }
         }
 
-        if (!isset($this->payments[$paymentId])) {
+        if (!$this->hasPayment($paymentId, $apiKey)) {
             return self::error(404, 'NOT_FOUND', 'Payment not found');
         }
 
@@ -314,13 +322,21 @@ final class FakePaynow
         return self::json(201, ['refundId' => $refundId, 'status' => 'PENDING']);
     }
 
-    private function refundStatus(string $refundId): MockResponse
+    private function refundStatus(string $refundId, string $apiKey): MockResponse
     {
-        if (!isset($this->refunds[$refundId])) {
+        if (!isset($this->refunds[$refundId]) || !$this->hasPayment($this->refunds[$refundId]['paymentId'], $apiKey)) {
             return self::error(404, 'NOT_FOUND', 'Refund not found');
         }
 
         return self::json(200, ['refundId' => $refundId, 'status' => $this->refunds[$refundId]['status']]);
+    }
+
+    /**
+     * A payment of another Paynow shop is answered like an unknown one: an assumption to check in the sandbox.
+     */
+    private function hasPayment(string $paymentId, string $apiKey): bool
+    {
+        return isset($this->payments[$paymentId]) && $this->payments[$paymentId]['apiKey'] === $apiKey;
     }
 
     private static function error(int $status, string $errorType, string $message): MockResponse
