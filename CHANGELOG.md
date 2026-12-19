@@ -18,3 +18,8 @@
   the raw body and the payment status is read from the Paynow API. An accepted notification is answered with HTTP 200,
   a wrong signature or body with HTTP 400 without storing anything, and a payment method without credentials
   with HTTP 503.
+
+### Changed
+- Requires `sylius/sylius` 2.2.15+ or 2.3.5+, the first versions with the fixes for the Sylius security advisories
+  GHSA-qf53-r587-295p, GHSA-vhpc-rcxq-vfgr and GHSA-fpgw-g9hj-m43q of 2026-11-18 and GHSA-rqvj-fxpc-7jc4 of 2026-12-17
+  (Composer refuses to install the vulnerable versions).

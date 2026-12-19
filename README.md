@@ -37,7 +37,7 @@ notification is handled.
 ## Requirements
 
 - PHP 8.2 or newer
-- Sylius 2.2.12+ or 2.3.2+
+- Sylius 2.2.15+ or 2.3.5+
 - Symfony 6.4, 7.4 or 8
 
 ## License

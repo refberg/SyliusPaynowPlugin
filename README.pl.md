@@ -36,7 +36,7 @@ przed obsługą notyfikacji.
 ## Wymagania
 
 - PHP 8.2 lub nowszy
-- Sylius 2.2.12+ lub 2.3.2+
+- Sylius 2.2.15+ lub 2.3.5+
 - Symfony 6.4, 7.4 lub 8
 
 ## Licencja
