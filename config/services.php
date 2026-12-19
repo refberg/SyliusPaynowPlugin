@@ -9,10 +9,12 @@ use Refberg\SyliusPaynowPlugin\Api\PaynowClientInterface;
 use Refberg\SyliusPaynowPlugin\Command\CancelPaymentRequest;
 use Refberg\SyliusPaynowPlugin\Command\CapturePaymentRequest;
 use Refberg\SyliusPaynowPlugin\Command\NotifyPaymentRequest;
+use Refberg\SyliusPaynowPlugin\Command\RefundPaymentRequest;
 use Refberg\SyliusPaynowPlugin\Command\StatusPaymentRequest;
 use Refberg\SyliusPaynowPlugin\CommandHandler\CancelPaymentRequestHandler;
 use Refberg\SyliusPaynowPlugin\CommandHandler\CapturePaymentRequestHandler;
 use Refberg\SyliusPaynowPlugin\CommandHandler\NotifyPaymentRequestHandler;
+use Refberg\SyliusPaynowPlugin\CommandHandler\RefundPaymentRequestHandler;
 use Refberg\SyliusPaynowPlugin\CommandHandler\StatusPaymentRequestHandler;
 use Refberg\SyliusPaynowPlugin\CommandProvider\PaymentRequestCommandProvider;
 use Refberg\SyliusPaynowPlugin\Config\CredentialsResolver;
@@ -110,6 +112,7 @@ return static function (ContainerConfigurator $container): void {
         'status' => [StatusPaymentRequest::class, [PaymentRequestInterface::ACTION_STATUS]],
         'notify' => [NotifyPaymentRequest::class, [PaymentRequestInterface::ACTION_NOTIFY]],
         'cancel' => [CancelPaymentRequest::class, [PaymentRequestInterface::ACTION_CANCEL]],
+        'refund' => [RefundPaymentRequest::class, [PaymentRequestInterface::ACTION_REFUND]],
     ];
     foreach ($commands as $name => [$commandClass, $actions]) {
         $definition = $services->set('refberg_paynow.command_provider.' . $name, PaymentRequestCommandProvider::class)
@@ -140,6 +143,10 @@ return static function (ContainerConfigurator $container): void {
             service(PaymentLockerInterface::class),
         ],
         CancelPaymentRequestHandler::class => [
+            service(PaynowClientInterface::class),
+            service(PaymentLockerInterface::class),
+        ],
+        RefundPaymentRequestHandler::class => [
             service(PaynowClientInterface::class),
             service(PaymentLockerInterface::class),
         ],
@@ -177,9 +184,10 @@ return static function (ContainerConfigurator $container): void {
         ->tag('refberg_paynow.http_response_provider', ['action' => PaymentRequestInterface::ACTION_CAPTURE])
         ->tag('refberg_paynow.http_response_provider', ['action' => PaymentRequestInterface::ACTION_AUTHORIZE]);
 
-    // Cancellations from the admin panel
+    // Cancellations and refunds from the admin panel
     $transitionActions = [
         'cancel' => PaymentRequestInterface::ACTION_CANCEL,
+        'refund' => PaymentRequestInterface::ACTION_REFUND,
     ];
     foreach ($transitionActions as $transition => $action) {
         $services->set('refberg_paynow.listener.payment_transition.' . $transition, PaymentTransitionListener::class)

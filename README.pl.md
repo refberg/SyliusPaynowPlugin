@@ -64,6 +64,20 @@ sprawdź wtedy płatność w panelu Paynow. Gdy klient zmienił metodę płatno�
 Paynow nie udało się wtedy wygasić (w logu jest ostrzeżenie), późniejsze anulowanie płatności nie łączy się z Paynow;
 wygaś tę płatność Paynow w panelu Paynow.
 
+## Zwroty
+
+Kliknij **Refund** przy opłaconej płatności Paynow w panelu administracyjnym. Plugin zleca w Paynow pełny zwrot
+płatności Paynow, która ją opłaciła (`POST /v3/payments/{paymentId}/refunds`; `Idempotency-Key` to ID żądania
+płatności, więc ponownie dostarczone żądanie nie tworzy drugiego zwrotu), i zapisuje ID oraz status zwrotu w danych
+płatności. Paynow robi zwrot z salda sklepu i tylko przy włączonym w panelu Paynow harmonogramie wypłat
+„Once a day”.
+
+Sylius oznacza płatność jako zwróconą od razu, zanim Paynow potwierdzi zwrot. Jeśli Paynow odrzuci zwrot (np.
+`INSUFFICIENT_BALANCE_FUNDS`), żądanie zwrotu jest oznaczane jako nieudane i zapisywany jest błąd w logu. Zwrot trzeba
+wtedy zrobić w panelu Paynow. Sylius nie ponawia nieudanego żądania automatycznie, także gdy Paynow było niedostępne
+(timeout, HTTP 5xx). Po timeoucie albo HTTP 5xx Paynow mógł mimo to utworzyć zwrot, więc przed zwrotem ręcznym sprawdź
+płatność w panelu Paynow. Zwroty zrobione w panelu Paynow nie są widoczne w Syliusie.
+
 ## Wymagania
 
 - PHP 8.2 lub nowszy

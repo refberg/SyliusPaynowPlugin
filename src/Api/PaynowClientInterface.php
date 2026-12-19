@@ -7,6 +7,7 @@ namespace Refberg\SyliusPaynowPlugin\Api;
 use Refberg\SyliusPaynowPlugin\Api\Exception\PaynowException;
 use Refberg\SyliusPaynowPlugin\Api\Model\PaymentCreated;
 use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
+use Refberg\SyliusPaynowPlugin\Api\Model\RefundStatus;
 use Refberg\SyliusPaynowPlugin\Config\PaynowCredentials;
 
 interface PaynowClientInterface
@@ -33,4 +34,11 @@ interface PaynowClientInterface
      * @throws PaynowException
      */
     public function expirePayment(PaynowCredentials $credentials, string $paymentId): void;
+
+    /**
+     * Requests a refund of the given CONFIRMED payment (POST /v3/payments/{paymentId}/refunds), in grosze of the payment currency.
+     *
+     * @throws PaynowException
+     */
+    public function createRefund(PaynowCredentials $credentials, string $paymentId, int $amount, string $idempotencyKey, ?string $notificationUrl = null): RefundStatus;
 }

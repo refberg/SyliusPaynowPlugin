@@ -8,6 +8,7 @@ use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Refberg\SyliusPaynowPlugin\Api\Exception\PaynowApiException;
 use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
+use Refberg\SyliusPaynowPlugin\Api\Model\RefundStatus;
 use ReflectionClass;
 use function array_values;
 
@@ -36,6 +37,27 @@ final class ModelTest extends TestCase
     {
         self::assertSame($failed, PaymentStatus::isFailed($status));
         self::assertSame($closed, PaymentStatus::isClosed($status));
+    }
+
+    public function test_refund_statuses_match_the_paynow_api(): void
+    {
+        self::assertSame(
+            ['NEW', 'PENDING', 'SUCCESSFUL', 'FAILED', 'CANCELLED'],
+            array_values((new ReflectionClass(RefundStatus::class))->getConstants()),
+        );
+    }
+
+    #[TestWith(['NEW', false, false])]
+    #[TestWith(['PENDING', false, false])]
+    #[TestWith(['SUCCESSFUL', true, false])]
+    #[TestWith(['FAILED', true, true])]
+    #[TestWith(['CANCELLED', true, true])]
+    #[TestWith(['UNKNOWN', false, false])]
+    #[TestWith([null, false, false])]
+    public function test_final_and_unsuccessful_refund_statuses(?string $status, bool $final, bool $unsuccessful): void
+    {
+        self::assertSame($final, RefundStatus::isFinal($status));
+        self::assertSame($unsuccessful, RefundStatus::isUnsuccessful($status));
     }
 
     public function test_api_exception_classification(): void

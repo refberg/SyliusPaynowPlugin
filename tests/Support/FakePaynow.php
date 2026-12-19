@@ -14,6 +14,7 @@ use function array_map;
 use function array_splice;
 use function array_values;
 use function base64_encode;
+use function count;
 use function explode;
 use function hash_hmac;
 use function in_array;
@@ -50,6 +51,9 @@ final class FakePaynow
 
     /** @var array<string, array{paymentId: string, status: string, idempotencyKey: string, request: array<array-key, mixed>}> */
     private array $payments = [];
+
+    /** @var array<string, array{refundId: string, paymentId: string, status: string, idempotencyKey: string, request: array<array-key, mixed>}> */
+    private array $refunds = [];
 
     /** @var list<array{method: string, path: string, body: string, headers: array<string, string>}> */
     private array $requests = [];
@@ -103,6 +107,7 @@ final class FakePaynow
             'POST' === $method && '/v3/payments' === $path => $this->createPayment($body, $idempotencyKey),
             'GET' === $method && 1 === preg_match('#^/v3/payments/([^/]+)/status$#', $path, $matches) => $this->status($matches[1]),
             'PATCH' === $method && 1 === preg_match('#^/v3/payments/([^/]+)/expire$#', $path, $matches) => $this->expire($matches[1], $body),
+            'POST' === $method && 1 === preg_match('#^/v3/payments/([^/]+)/refunds$#', $path, $matches) => $this->createRefund($matches[1], $body, $idempotencyKey),
             default => self::error(404, 'NOT_FOUND', 'Not found'),
         };
     }
@@ -127,6 +132,23 @@ final class FakePaynow
     public function payment(string $paymentId): array
     {
         return $this->payments[$paymentId] ?? throw new OutOfBoundsException(sprintf('Unknown fake Paynow payment "%s".', $paymentId));
+    }
+
+    /**
+     * @return array<string, array{refundId: string, paymentId: string, status: string, idempotencyKey: string, request: array<array-key, mixed>}>
+     */
+    public function refunds(): array
+    {
+        return $this->refunds;
+    }
+
+    public function setRefundStatus(string $refundId, string $status): void
+    {
+        if (!isset($this->refunds[$refundId])) {
+            throw new OutOfBoundsException(sprintf('Unknown fake Paynow refund "%s".', $refundId));
+        }
+
+        $this->refunds[$refundId]['status'] = $status;
     }
 
     /**
@@ -231,6 +253,45 @@ final class FakePaynow
         $this->payments[$paymentId]['status'] = 'EXPIRED';
 
         return new MockResponse('', ['http_code' => 200]);
+    }
+
+    /**
+     * The docs show the 2xx response body only: 201, the 400 errors and their error types are assumptions to check in the sandbox.
+     */
+    private function createRefund(string $paymentId, string $body, string $idempotencyKey): MockResponse
+    {
+        foreach ($this->refunds as $refund) {
+            if ($refund['idempotencyKey'] === $idempotencyKey) {
+                return self::json(201, ['refundId' => $refund['refundId'], 'status' => $refund['status']]);
+            }
+        }
+
+        if (!isset($this->payments[$paymentId])) {
+            return self::error(404, 'NOT_FOUND', 'Payment not found');
+        }
+
+        if ('CONFIRMED' !== $this->payments[$paymentId]['status']) {
+            return self::error(400, 'VALIDATION_ERROR', 'Only confirmed payments can be refunded');
+        }
+
+        $data = json_decode($body, true, 16, JSON_THROW_ON_ERROR);
+        $data = is_array($data) ? $data : [];
+        $amount = $data['amount'] ?? null;
+        $refunded = 0;
+        foreach ($this->refunds as $refund) {
+            if ($refund['paymentId'] === $paymentId && !in_array($refund['status'], ['FAILED', 'CANCELLED'], true)) {
+                $refunded += is_int($refund['request']['amount'] ?? null) ? $refund['request']['amount'] : 0;
+            }
+        }
+        $paymentAmount = $this->payments[$paymentId]['request']['amount'] ?? null;
+        if (!is_int($amount) || !is_int($paymentAmount) || $amount <= 0 || $refunded + $amount > $paymentAmount) {
+            return self::error(400, 'VALIDATION_ERROR', 'Refund amount is not valid');
+        }
+
+        $refundId = sprintf('FAKE-REF-%06d', count($this->refunds) + 1);
+        $this->refunds[$refundId] = ['refundId' => $refundId, 'paymentId' => $paymentId, 'status' => 'PENDING', 'idempotencyKey' => $idempotencyKey, 'request' => $data];
+
+        return self::json(201, ['refundId' => $refundId, 'status' => 'PENDING']);
     }
 
     private static function error(int $status, string $errorType, string $message): MockResponse

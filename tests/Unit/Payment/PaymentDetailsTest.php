@@ -6,6 +6,7 @@ namespace Tests\Refberg\SyliusPaynowPlugin\Unit\Payment;
 
 use PHPUnit\Framework\TestCase;
 use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
+use Refberg\SyliusPaynowPlugin\Api\Model\RefundStatus;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentDetails;
 use Refberg\SyliusPaynowPlugin\PaynowGateway;
 use Sylius\Component\Core\Model\Payment;
@@ -123,6 +124,54 @@ final class PaymentDetailsTest extends TestCase
 
         self::assertSame(['P-8', 'P-7', 'P-6', 'P-2'], $details->getOpenPaymentIds());
         self::assertSame([], PaymentDetails::of(new Payment())->getOpenPaymentIds());
+    }
+
+    public function test_refunds_are_saved_and_failed_or_cancelled_ones_are_not_active(): void
+    {
+        $payment = new Payment();
+        $details = PaymentDetails::of($payment);
+        self::assertSame([], $details->refunds());
+        self::assertFalse($details->hasActiveRefund());
+
+        $details->addRefund('R-1', 'request-1', 1500, RefundStatus::STATUS_FAILED);
+        $details->addRefund('R-2', 'request-2', 1500, RefundStatus::STATUS_CANCELLED);
+        $details->save();
+
+        $read = PaymentDetails::of($payment);
+        self::assertTrue($read->hasRefund('R-1'));
+        self::assertFalse($read->hasRefund('R-9'));
+        self::assertSame(RefundStatus::STATUS_CANCELLED, $read->getRefundStatus('R-2'));
+        self::assertNull($read->getRefundStatus('R-9'));
+        self::assertFalse($read->hasActiveRefund());
+
+        $read->addRefund('R-3', 'request-3', 1500, RefundStatus::STATUS_PENDING);
+        self::assertTrue($read->hasActiveRefund());
+        self::assertSame([
+            'R-1' => ['request_id' => 'request-1', 'amount' => 1500, 'status' => 'FAILED'],
+            'R-2' => ['request_id' => 'request-2', 'amount' => 1500, 'status' => 'CANCELLED'],
+            'R-3' => ['request_id' => 'request-3', 'amount' => 1500, 'status' => 'PENDING'],
+        ], $read->refunds());
+    }
+
+    public function test_corrupted_refunds_are_skipped(): void
+    {
+        $payment = new Payment();
+        $payment->setDetails([PaynowGateway::DETAILS_KEY => ['refunds' => [
+            'R-1' => 'x',
+            'R-2' => ['request_id' => 5, 'amount' => 1500, 'status' => 'PENDING'],
+            'R-3' => ['request_id' => 'request-3', 'amount' => '1500', 'status' => 'PENDING'],
+            'R-4' => ['request_id' => 'request-4', 'amount' => 1500, 'status' => null],
+            'R-5' => ['request_id' => 'request-5', 'amount' => 1500, 'status' => 'FAILED'],
+        ]]]);
+        $details = PaymentDetails::of($payment);
+
+        self::assertSame(['R-5' => ['request_id' => 'request-5', 'amount' => 1500, 'status' => 'FAILED']], $details->refunds());
+        self::assertFalse($details->hasRefund('R-2'));
+        self::assertNull($details->getRefundStatus('R-4'));
+        self::assertFalse($details->hasActiveRefund());
+
+        $payment->setDetails([PaynowGateway::DETAILS_KEY => ['refunds' => 'x']]);
+        self::assertSame([], PaymentDetails::of($payment)->refunds());
     }
 
     public function test_corrupted_details_are_read_as_empty(): void

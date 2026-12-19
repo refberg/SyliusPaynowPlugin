@@ -11,6 +11,7 @@ use Refberg\SyliusPaynowPlugin\Api\Exception\PaynowApiException;
 use Refberg\SyliusPaynowPlugin\Api\Exception\PaynowTransportException;
 use Refberg\SyliusPaynowPlugin\Api\Model\PaymentCreated;
 use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
+use Refberg\SyliusPaynowPlugin\Api\Model\RefundStatus;
 use Refberg\SyliusPaynowPlugin\Config\PaynowCredentials;
 use Refberg\SyliusPaynowPlugin\Signature\SignatureVerifierInterface;
 use Symfony\Contracts\HttpClient\Exception\DecodingExceptionInterface;
@@ -132,6 +133,48 @@ final readonly class PaynowClient implements PaynowClientInterface
         }
 
         $this->logger->info('Paynow accepted the payment expire request.', ['payment_id' => $paymentId]);
+    }
+
+    public function createRefund(PaynowCredentials $credentials, string $paymentId, int $amount, string $idempotencyKey, ?string $notificationUrl = null): RefundStatus
+    {
+        if ('' === $idempotencyKey || strlen($idempotencyKey) > self::IDEMPOTENCY_KEY_MAX_LENGTH) {
+            throw new PaynowApiException('Paynow idempotency key must have 1 to 45 characters.', 0);
+        }
+
+        if (1 !== preg_match(self::PAYMENT_ID_PATTERN, $paymentId)) {
+            throw new PaynowApiException('Paynow payment ID is not valid.', 0);
+        }
+
+        if ($amount <= 0) {
+            throw new PaynowApiException('Paynow refund amount must be positive.', 0);
+        }
+
+        $refund = ['amount' => $amount, 'reason' => 'RMA'];
+        if (null !== $notificationUrl) {
+            $refund['notificationUrl'] = $notificationUrl;
+        }
+
+        try {
+            $body = json_encode($refund, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            throw new PaynowApiException('Paynow refund cannot be encoded as JSON.', 0);
+        }
+
+        $path = '/v3/payments/' . $paymentId . '/refunds';
+        [$statusCode, $data] = $this->request($credentials, 'POST', $path, $idempotencyKey, $body);
+        if (!self::isSuccess($statusCode)) {
+            throw $this->apiError('Creating Paynow refund failed', $statusCode, $data, ['payment_id' => $paymentId, 'method' => 'POST', 'path' => $path]);
+        }
+
+        $refundId = Json::string($data, 'refundId');
+        $status = Json::string($data, 'status');
+        if (null === $refundId || 1 !== preg_match(self::PAYMENT_ID_PATTERN, $refundId) || null === $status || 1 !== preg_match(self::STATUS_PATTERN, $status)) {
+            throw new PaynowApiException('Paynow refund response has no valid refundId or status.', $statusCode);
+        }
+
+        $this->logger->info('Paynow refund created.', ['payment_id' => $paymentId, 'refund_id' => $refundId]);
+
+        return new RefundStatus($refundId, $status);
     }
 
     /**

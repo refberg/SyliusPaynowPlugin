@@ -30,6 +30,10 @@
 - Cancelling a Paynow payment in Sylius (for example with the order) expires every Paynow payment of it that may
   still be paid (`PATCH /v3/payments/{paymentId}/expire`) and reads its status back. When Paynow refuses the expire
   or the payment is not `EXPIRED` afterwards, the cancel payment request fails and an error is logged.
+- Refunding a Paynow payment in the admin panel requests a full refund of the Paynow payment that paid it
+  (`POST /v3/payments/{paymentId}/refunds`, `Idempotency-Key` = payment request ID) and stores the refund ID and status
+  in the payment details. When Paynow refuses the refund (for example `INSUFFICIENT_BALANCE_FUNDS`), the refund payment
+  request fails and an error is logged.
 
 ### Changed
 - Requires `sylius/sylius` 2.2.15+ or 2.3.5+, the first versions with the fixes for the Sylius security advisories

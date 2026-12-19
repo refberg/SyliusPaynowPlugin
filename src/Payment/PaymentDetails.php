@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Refberg\SyliusPaynowPlugin\Payment;
 
 use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
+use Refberg\SyliusPaynowPlugin\Api\Model\RefundStatus;
 use Refberg\SyliusPaynowPlugin\PaynowGateway;
 use Sylius\Component\Payment\Model\PaymentInterface;
 use function array_reverse;
@@ -20,6 +21,7 @@ use function is_string;
  *   current_payment_id:   Paynow payment created most recently for this payment
  *   completed_payment_id: Paynow payment that completed this payment
  *   warnings:             list of {type, payment_id}
+ *   refunds:              map Paynow refundId => {request_id, amount, status} of refunds requested from Sylius
  *
  * Amount and currency are the ones sent to Paynow, so later reads can be compared with them.
  * Only scalars and arrays are stored, so the data stays JSON-serializable.
@@ -169,6 +171,54 @@ final class PaymentDetails
         foreach ($warnings as $warning) {
             if (is_array($warning) && is_string($warning['type'] ?? null) && is_string($warning['payment_id'] ?? null)) {
                 $result[] = ['type' => $warning['type'], 'payment_id' => $warning['payment_id']];
+            }
+        }
+
+        return $result;
+    }
+
+    public function addRefund(string $refundId, string $requestId, int $amount, string $status): void
+    {
+        $refunds = $this->refunds();
+        $refunds[$refundId] = ['request_id' => $requestId, 'amount' => $amount, 'status' => $status];
+        $this->data['refunds'] = $refunds;
+    }
+
+    public function hasRefund(string $refundId): bool
+    {
+        return isset($this->refunds()[$refundId]);
+    }
+
+    public function getRefundStatus(string $refundId): ?string
+    {
+        return $this->refunds()[$refundId]['status'] ?? null;
+    }
+
+    public function hasActiveRefund(): bool
+    {
+        foreach ($this->refunds() as $refund) {
+            if (!RefundStatus::isUnsuccessful($refund['status'])) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @return array<string, array{request_id: string, amount: int, status: string}>
+     */
+    public function refunds(): array
+    {
+        $refunds = $this->data['refunds'] ?? [];
+        if (!is_array($refunds)) {
+            return [];
+        }
+
+        $result = [];
+        foreach ($refunds as $refundId => $refund) {
+            if (is_array($refund) && is_string($refund['request_id'] ?? null) && is_int($refund['amount'] ?? null) && is_string($refund['status'] ?? null)) {
+                $result[(string) $refundId] = ['request_id' => $refund['request_id'], 'amount' => $refund['amount'], 'status' => $refund['status']];
             }
         }
 

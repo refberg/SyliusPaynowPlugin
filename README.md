@@ -66,6 +66,21 @@ in the Paynow panel. When the customer switched the payment to a method outside 
 could not be expired at that moment (a warning is logged), cancelling the payment later does not contact Paynow;
 expire that Paynow payment in the Paynow panel.
 
+## Refunds
+
+Click **Refund** on a completed Paynow payment in the admin panel. The plugin requests a full refund of the Paynow
+payment that paid it (`POST /v3/payments/{paymentId}/refunds`; the `Idempotency-Key` is the payment request ID, so
+a redelivered request does not create a second refund) and stores the refund ID and status in the payment details.
+Paynow refunds from the shop balance and only with the "Once a day" payout schedule enabled for the shop in the
+Paynow panel.
+
+Sylius marks the payment as refunded right away, before Paynow confirms the refund. If Paynow rejects the refund
+(for example `INSUFFICIENT_BALANCE_FUNDS`), the refund payment request is marked as failed and an error is logged.
+The refund then has to be made in the Paynow panel. Sylius does not retry a failed request automatically, also when
+Paynow was unavailable (timeout, HTTP 5xx). After a timeout or HTTP 5xx Paynow may have created the refund anyway,
+so check the payment in the Paynow panel before refunding it manually. Refunds made in the Paynow panel are not
+visible in Sylius.
+
 ## Requirements
 
 - PHP 8.2 or newer
