@@ -64,6 +64,14 @@ sprawdź wtedy płatność w panelu Paynow. Gdy klient zmienił metodę płatno�
 Paynow nie udało się wtedy wygasić (w logu jest ostrzeżenie), późniejsze anulowanie płatności nie łączy się z Paynow;
 wygaś tę płatność Paynow w panelu Paynow.
 
+Jeśli notyfikacja Paynow zmieniła stan płatności po jej wczytaniu (np. opłacona płatność Paynow), anulowanie kończy się
+wyjątkiem `Doctrine\ORM\OptimisticLockException` (HTTP 409 w API, strona błędu w panelu administracyjnym) i nic nie
+zostaje zapisane, więc np. opłacona płatność nie zostaje nadpisana jako anulowana; odśwież stronę i zdecyduj ponownie
+(np. zwróć płatność). Komenda `sylius:cancel-unpaid-orders` przerywa się na tym wyjątku; część zamówień bieżącej paczki
+anulowanych przed nim może być już zapisana, pozostałe (w tym zamówienie z konfliktem) nie, a następne uruchomienie
+je dokończy. Przed tym uruchomieniem chroni zamówienie dopiero opłacona płatność: w przeciwnym razie zamówienie
+zostaje w `awaiting_payment`, więc następne uruchomienie je anuluje.
+
 ## Zwroty
 
 Kliknij **Refund** przy opłaconej płatności Paynow w panelu administracyjnym. Plugin zleca w Paynow pełny zwrot
@@ -77,6 +85,12 @@ Sylius oznacza płatność jako zwróconą od razu, zanim Paynow potwierdzi zwro
 wtedy zrobić w panelu Paynow. Sylius nie ponawia nieudanego żądania automatycznie, także gdy Paynow było niedostępne
 (timeout, HTTP 5xx). Po timeoucie albo HTTP 5xx Paynow mógł mimo to utworzyć zwrot, więc przed zwrotem ręcznym sprawdź
 płatność w panelu Paynow. Zwroty zrobione w panelu Paynow nie są widoczne w Syliusie.
+
+Jeśli inna operacja zmieniła stan płatności po jej wczytaniu (np. inny zwrot tej płatności zapisany w tym samym czasie;
+notyfikacje Paynow nie zmieniają stanu opłaconej płatności), zapisany stan zostaje: zwrot albo kończy się bez
+wywołania Paynow, bo inny zwrot jest już zapisany, albo kończy się wyjątkiem `Doctrine\ORM\OptimisticLockException`
+(HTTP 409 w API, strona błędu w panelu administracyjnym) bez zapisu czegokolwiek; odśwież stronę i sprawdź płatność
+ponownie.
 
 Z każdym zwrotem plugin wysyła do Paynow adres notyfikacji `https://<twój-sklep>/payment-methods/<KOD_METODY_PŁATNOŚCI>?externalId=…`
 (externalId opłaconej płatności Paynow), więc w panelu Paynow nic nie ustawiasz. Paynow wysyła na niego notyfikację,

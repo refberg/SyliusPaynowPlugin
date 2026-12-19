@@ -195,6 +195,7 @@ final class RefbergSyliusPaynowExtensionTest extends TestCase
             new Reference('sylius.repository.payment_request'),
             new Reference('sylius.announcer.payment_request'),
             'cancel',
+            new Reference('doctrine.orm.entity_manager'),
         ], $listener->getArguments());
         self::assertSame([['event' => 'workflow.sylius_payment.completed.cancel']], $listener->getTag('kernel.event_listener'));
     }
@@ -226,6 +227,7 @@ final class RefbergSyliusPaynowExtensionTest extends TestCase
             new Reference('sylius.repository.payment_request'),
             new Reference('sylius.announcer.payment_request'),
             'refund',
+            new Reference('doctrine.orm.entity_manager'),
         ], $listener->getArguments());
         self::assertSame([['event' => 'workflow.sylius_payment.completed.refund']], $listener->getTag('kernel.event_listener'));
     }

@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace Tests\Refberg\SyliusPaynowPlugin\Integration;
 
+use Doctrine\ORM\OptimisticLockException;
 use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
 use Refberg\SyliusPaynowPlugin\Api\Model\RefundStatus;
+use Refberg\SyliusPaynowPlugin\Payment\PaymentDetails;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
+use Sylius\Component\Core\Model\Payment;
 use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
 use Sylius\Component\Payment\PaymentTransitions;
@@ -17,7 +20,9 @@ use function array_key_first;
 use function array_map;
 use function array_values;
 use function count;
+use function json_encode;
 use function str_ends_with;
+use const JSON_THROW_ON_ERROR;
 
 final class RefundFlowTest extends IntegrationTestCase
 {
@@ -199,6 +204,25 @@ final class RefundFlowTest extends IntegrationTestCase
         ));
     }
 
+    public function test_refund_in_sylius_racing_another_refund_of_the_payment_does_not_overwrite_the_payment(): void
+    {
+        [$payment] = $this->paidPayment();
+        $stale = $this->reloadPayment($payment);
+        // Only the narrow window: the other refund is stored after the listener looked for an existing refund request.
+        $this->storeInAnotherProcess($stale, PaymentInterface::STATE_REFUNDED, 'FAKE-REF-000001', (int) $stale->getAmount());
+
+        try {
+            $this->applyStaleTransition($stale, PaymentTransitions::TRANSITION_REFUND);
+            self::fail('The stale refund transition was saved.');
+        } catch (OptimisticLockException) {
+        }
+
+        self::assertSame(PaymentInterface::STATE_REFUNDED, $this->storedState($stale));
+        self::assertSame([], $this->refundCalls());
+        // The refund request and the Paynow refund of the other process are not recreated here: none may come from the stale transition.
+        self::assertSame([], $this->paymentRequests(PaymentRequestInterface::ACTION_REFUND));
+    }
+
     /**
      * @return array{PaymentInterface, string}
      */
@@ -226,6 +250,41 @@ final class RefundFlowTest extends IntegrationTestCase
 
         $stateMachine->apply($payment, PaymentTransitions::GRAPH, PaymentTransitions::TRANSITION_REFUND);
         $this->em()->flush();
+    }
+
+    /**
+     * Writes the payment the way a concurrent refund from Sylius would, behind the back of the entity manager.
+     */
+    private function storeInAnotherProcess(PaymentInterface $stale, string $state, string $refundId, int $amount): void
+    {
+        $stored = new Payment();
+        $stored->setDetails($stale->getDetails());
+        $details = PaymentDetails::of($stored);
+        $details->addRefund($refundId, '0193a4c2-7d1e-7000-8000-000000000001', $amount, RefundStatus::STATUS_PENDING);
+        $details->save();
+
+        $this->em()->getConnection()->update(
+            $this->em()->getClassMetadata($stale::class)->getTableName(),
+            ['state' => $state, 'details' => json_encode($stored->getDetails(), JSON_THROW_ON_ERROR)],
+            ['id' => $stale->getId()],
+        );
+    }
+
+    private function applyStaleTransition(PaymentInterface $stale, string $transition): void
+    {
+        $stateMachine = self::service(StateMachineInterface::class, 'sylius_abstraction.state_machine');
+
+        $stateMachine->apply($stale, PaymentTransitions::GRAPH, $transition);
+        $this->em()->flush();
+    }
+
+    // DBAL, because the entity manager is closed after the failed transaction.
+    private function storedState(PaymentInterface $payment): mixed
+    {
+        return $this->em()->getConnection()->fetchOne(
+            'SELECT state FROM ' . $this->em()->getClassMetadata($payment::class)->getTableName() . ' WHERE id = ?',
+            [$payment->getId()],
+        );
     }
 
     /**

@@ -4,14 +4,18 @@ declare(strict_types=1);
 
 namespace Tests\Refberg\SyliusPaynowPlugin\Integration;
 
+use Doctrine\ORM\OptimisticLockException;
 use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentDetails;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
+use Sylius\Component\Core\Model\Payment;
 use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
 use Sylius\Component\Payment\PaymentTransitions;
 use Symfony\Component\HttpFoundation\Response;
 use function count;
+use function json_encode;
+use const JSON_THROW_ON_ERROR;
 
 final class CancelFlowTest extends IntegrationTestCase
 {
@@ -83,6 +87,62 @@ final class CancelFlowTest extends IntegrationTestCase
         $payment = $this->reloadPayment($payment);
         self::assertSame('cancelled', $payment->getState());
         self::assertSame(PaymentDetails::WARNING_LATE_PAYMENT, PaymentDetails::of($payment)->warnings()[0]['type'] ?? null);
+    }
+
+    public function test_cancel_in_sylius_racing_a_confirmed_notification_does_not_overwrite_the_payment(): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        [$paymentId] = $this->paynow->paymentIds();
+        $stale = $this->reloadPayment($payment);
+        $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_CONFIRMED);
+        $this->storeInAnotherProcess($stale, PaymentInterface::STATE_COMPLETED, $paymentId);
+
+        try {
+            $this->applyStaleTransition($stale, PaymentTransitions::TRANSITION_CANCEL);
+            self::fail('The stale cancel transition was saved.');
+        } catch (OptimisticLockException) {
+        }
+
+        self::assertSame(PaymentInterface::STATE_COMPLETED, $this->storedState($stale));
+        self::assertSame([], $this->paynow->requests('PATCH'));
+        self::assertSame([], $this->paymentRequests(PaymentRequestInterface::ACTION_CANCEL));
+    }
+
+    /**
+     * Writes the payment the way a concurrent CONFIRMED notification would, behind the back of the entity manager.
+     */
+    private function storeInAnotherProcess(PaymentInterface $stale, string $state, string $confirmedPaymentId): void
+    {
+        $stored = new Payment();
+        $stored->setDetails($stale->getDetails());
+        $details = PaymentDetails::of($stored);
+        $details->recordStatus($confirmedPaymentId, PaymentStatus::STATUS_CONFIRMED);
+        $details->setCompletedPaymentId($confirmedPaymentId);
+        $details->save();
+
+        $this->em()->getConnection()->update(
+            $this->em()->getClassMetadata($stale::class)->getTableName(),
+            ['state' => $state, 'details' => json_encode($stored->getDetails(), JSON_THROW_ON_ERROR)],
+            ['id' => $stale->getId()],
+        );
+    }
+
+    private function applyStaleTransition(PaymentInterface $stale, string $transition): void
+    {
+        $stateMachine = self::service(StateMachineInterface::class, 'sylius_abstraction.state_machine');
+
+        $stateMachine->apply($stale, PaymentTransitions::GRAPH, $transition);
+        $this->em()->flush();
+    }
+
+    // DBAL, because the entity manager is closed after the failed transaction.
+    private function storedState(PaymentInterface $payment): mixed
+    {
+        return $this->em()->getConnection()->fetchOne(
+            'SELECT state FROM ' . $this->em()->getClassMetadata($payment::class)->getTableName() . ' WHERE id = ?',
+            [$payment->getId()],
+        );
     }
 
     private function applyTransition(PaymentInterface $payment, string $transition): void

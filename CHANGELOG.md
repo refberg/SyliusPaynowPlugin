@@ -46,3 +46,15 @@
 - Conflicts with API Platform 5.1+ (`api-platform/metadata`): with it the Symfony container of Sylius 2.3.5 is invalid
   (the Sylius IRI converter does not implement `ApiPlatform\Metadata\UriVariablesFromIriInterface`). The conflict will
   be removed once Sylius releases a fix.
+- `PaymentTransitionListener` has a new optional last constructor argument (`EntityManagerInterface`; without it
+  the stored payment state is not checked).
+
+### Fixed
+- Cancelling a Paynow payment in Sylius while a Paynow notification changes the same payment no longer overwrites
+  the state written by the notification (e.g. a paid payment saved as `cancelled`, with no Paynow payment expired and
+  no warning). The transition fails with `Doctrine\ORM\OptimisticLockException` (HTTP 409 in the API) and nothing is
+  saved. `sylius:cancel-unpaid-orders` stops on this exception; some orders of its batch cancelled before the conflict
+  may already be saved, the others (including the conflicting order) are not, and the next run finishes them. Only
+  a paid payment protects the order from that run: otherwise the order stays in `awaiting_payment`, so the next run
+  cancels it. A refund in Sylius racing another refund of the same payment may now fail the same way (HTTP 409)
+  instead of completing without calling Paynow; the payment stays `refunded` either way.

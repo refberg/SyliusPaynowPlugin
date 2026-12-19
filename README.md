@@ -69,6 +69,14 @@ in the Paynow panel. When the customer switched the payment to a method outside 
 could not be expired at that moment (a warning is logged), cancelling the payment later does not contact Paynow;
 expire that Paynow payment in the Paynow panel.
 
+If a Paynow notification changed the payment state after the payment was loaded (for example a confirmed Paynow
+payment), the cancellation fails with `Doctrine\ORM\OptimisticLockException` (HTTP 409 in the API, an error page in
+the admin panel) and nothing is saved, so for example a paid payment is not overwritten as cancelled; reload the page
+and decide again (for example refund the payment). The `sylius:cancel-unpaid-orders` command stops on this exception;
+some orders of the current batch cancelled before it may already be saved, the others (including the conflicting
+order) are not, and the next run finishes them. Only a paid payment protects the order from that run: otherwise the
+order stays in `awaiting_payment`, so the next run cancels it.
+
 ## Refunds
 
 Click **Refund** on a completed Paynow payment in the admin panel. The plugin requests a full refund of the Paynow
@@ -83,6 +91,12 @@ The refund then has to be made in the Paynow panel. Sylius does not retry a fail
 Paynow was unavailable (timeout, HTTP 5xx). After a timeout or HTTP 5xx Paynow may have created the refund anyway,
 so check the payment in the Paynow panel before refunding it manually. Refunds made in the Paynow panel are not
 visible in Sylius.
+
+If another operation changed the payment state after the payment was loaded (for example another refund of the same
+payment saved at the same time; Paynow notifications do not change the state of a paid payment), the stored state is
+kept: the refund either completes without calling Paynow, because the other refund was already recorded, or fails
+with `Doctrine\ORM\OptimisticLockException` (HTTP 409 in the API, an error page in the admin panel) without saving
+anything; reload the page and check the payment again.
 
 With each refund the plugin sends Paynow a notification URL, `https://<your-shop>/payment-methods/<PAYMENT_METHOD_CODE>?externalId=…`
 (the externalId of the paid Paynow payment), so you do not set anything in the Paynow panel. Paynow notifies it when
