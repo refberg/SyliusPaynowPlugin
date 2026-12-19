@@ -92,7 +92,7 @@ final class CredentialsResolverTest extends TestCase
         self::assertStringNotContainsString('secret', $output);
 
         $this->expectException(LogicException::class);
-        serialize($credentials);
+        self::fail('Credentials must not be serializable: ' . serialize($credentials));
     }
 
     public function test_each_environment_has_its_api_base_url(): void

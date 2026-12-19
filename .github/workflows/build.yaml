@@ -29,7 +29,7 @@ jobs:
 
             -
                 name: Set up PHP
-                uses: shivammathur/setup-php@v2
+                uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
                 with:
                     php-version: "8.3"
                     extensions: intl, sodium, pdo_mysql
@@ -46,7 +46,7 @@ jobs:
 
             -
                 name: Install dependencies
-                uses: ramsey/composer-install@v4
+                uses: ramsey/composer-install@65e4f84970763564f46a70b8a54b90d033b3bdda # 4.0.0
 
             -
                 name: Check for known vulnerabilities
@@ -131,7 +131,7 @@ jobs:
 
             -
                 name: Set up PHP
-                uses: shivammathur/setup-php@v2
+                uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
                 with:
                     php-version: "${{ matrix.php }}"
                     extensions: intl, sodium, pdo_mysql
@@ -148,7 +148,7 @@ jobs:
 
             -
                 name: Install dependencies
-                uses: ramsey/composer-install@v4
+                uses: ramsey/composer-install@65e4f84970763564f46a70b8a54b90d033b3bdda # 4.0.0
 
             -
                 name: Check for known vulnerabilities
@@ -192,7 +192,7 @@ jobs:
 
             -
                 name: Set up PHP
-                uses: shivammathur/setup-php@v2
+                uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
                 with:
                     php-version: "8.3"
                     extensions: intl, sodium
@@ -201,7 +201,7 @@ jobs:
 
             -
                 name: Install dependencies
-                uses: ramsey/composer-install@v4
+                uses: ramsey/composer-install@65e4f84970763564f46a70b8a54b90d033b3bdda # 4.0.0
 
             -
                 name: Run Infection
