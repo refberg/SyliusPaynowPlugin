@@ -202,9 +202,17 @@ więc te testy odczytują stan płatności z API Paynow.
 
 ## Wymagania
 
-- PHP 8.2 lub nowszy
-- Sylius 2.2.15+ lub 2.3.5+
-- Symfony 6.4, 7.4 lub 8
+| Sylius  | PHP     | Symfony                             |
+|---------|---------|-------------------------------------|
+| 2.2.12+ | 8.2–8.4 | 6.4, 7.4                            |
+| 2.3.2+  | 8.3–8.5 | 6.4, 7.4, 8.x (8.x wymaga PHP 8.4+) |
+
+Plugin wymaga Syliusa 2.2.12+ lub 2.3.2+, bo wcześniejsze wydania mają błędy Syliusa w przepływie płatności: przed
+2.2.12 i 2.3.2 ponowna płatność w sklepie tą samą metodą po dwóch nieudanych żądaniach płatności może skończyć się
+błędem HTTP 500 (`NonUniqueResultException` w Syliusie); przed 2.2.10 Sylius nie deklaruje konfliktu z `doctrine/orm`
+3.7+, z którym anulowanie żądania płatności kończy się błędem; a przed 2.2.9 Shop API przyjmuje akcję `refund` żądania
+płatności. Używaj najnowszego wydania 2.2.x lub 2.3.x: starsze wydania mają znane podatności (Composer odmawia ich
+instalacji, jeśli nie wyłączysz blokady bezpieczeństwa).
 
 ## Licencja
 
