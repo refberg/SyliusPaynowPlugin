@@ -26,6 +26,11 @@
         <testsuite name="integration">
             <directory>tests/Integration</directory>
         </testsuite>
+
+        <!-- Manual end-to-end tests against the real Paynow sandbox, skipped unless PAYNOW_SANDBOX=1. -->
+        <testsuite name="sandbox">
+            <directory>tests/Sandbox</directory>
+        </testsuite>
     </testsuites>
 
     <source>

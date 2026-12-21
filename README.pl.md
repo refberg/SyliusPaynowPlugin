@@ -2,10 +2,49 @@
 
 Bramka płatności Paynow (mBank) dla Syliusa 2, oparta na Sylius Payment Requests (bez Payum).
 
-**Status: w budowie.** Plugin dodaje konfigurację bramki Paynow w panelu administracyjnym
-(środowisko, klucz API, klucz podpisu). Płatność w sklepie tworzy płatność w Paynow i przekierowuje do niej klienta,
-a po powrocie klienta plugin odczytuje status płatności z API Paynow i potwierdzona płatność oznacza zamówienie jako
-opłacone. Nie używaj produkcyjnie.
+Wersja 0.9 to wersja wstępna. Utworzenie płatności, sprawdzenie statusu po zapłacie, wygaszanie, anulowanie i zwrot
+zostały uruchomione na sandboxie Paynow 2026-12-21, ale notyfikacje Paynow i część założeń, od których zależy stan
+płatności, nie są potwierdzone (zob.
+[Założenia niepotwierdzone na sandboxie Paynow](#założenia-niepotwierdzone-na-sandboxie-paynow)).
+Wersja 1.0 pojawi się po ich sprawdzeniu.
+
+## Instalacja
+
+1. Dodaj repozytorium z GitHuba (wersja 0.9 nie jest opublikowana w Packagist) i zainstaluj pakiet:
+
+   ```bash
+   composer config repositories.refberg-sylius-paynow-plugin vcs https://github.com/refberg/SyliusPaynowPlugin
+   composer require refberg/sylius-paynow-plugin:^0.9
+   ```
+
+2. Zarejestruj bundle w `config/bundles.php`, jeśli Symfony Flex tego nie zrobił:
+
+   ```php
+   Refberg\SyliusPaynowPlugin\RefbergSyliusPaynowPlugin::class => ['all' => true],
+   ```
+
+3. Upewnij się, że istnieje klucz szyfrowania konfiguracji bramek Syliusa (Sylius tworzy go przy instalacji):
+
+   ```bash
+   bin/console sylius:payment:generate-key
+   ```
+
+4. Tylko aplikacje bez sklepu Syliusa: zaimportuj trasę notyfikacji płatności, którą Sylius importuje zwykle razem
+   z trasami sklepu, w `config/routes/sylius_payment.yaml`:
+
+   ```yaml
+   sylius_payment_notify:
+       resource: "@SyliusPaymentBundle/Resources/config/routing/integrations/sylius.yaml"
+   ```
+
+   Bez tej trasy Paynow nie dostarczy notyfikacji, a zlecenia zwrotu kończą się błędem.
+
+Migracje bazy danych nie są potrzebne. Plugin trzyma dane w `sylius_payment.details`.
+
+## Konfiguracja
+
+W panelu administracyjnym utwórz metodę płatności z bramką Paynow i ustaw środowisko (sandbox lub produkcja),
+klucz API i klucz podpisu z panelu Paynow.
 
 Klucz API i klucz podpisu są przechowywane w postaci zaszyfrowanej i po zapisaniu nie są ponownie wyświetlane. Zostaw
 pola puste, aby zachować zapisane wartości.
@@ -30,6 +69,11 @@ o wygaszenie płatności (a jeśli klient ponowił ją w Paynow, najnowszego pon
 ponownie ze sklepu. Błąd Paynow tylko loguje ostrzeżenie; wtedy sprawdź płatność w panelu Paynow. Gdy klient
 po zapłacie w Paynow zmienił metodę płatności, potwierdzona płatność Paynow przywraca opłaconą metodę Paynow,
 zapisuje ostrzeżenie `paid_with_previous_payment_method` i loguje ostrzeżenie.
+
+Paynow ma jeden adres notyfikacji na sklep (ustawiany w panelu Paynow), więc dla każdej metody płatności Syliusa użyj
+osobnego sklepu Paynow (klucza API). Jeśli dwie metody płatności Syliusa używają tego samego sklepu Paynow, notyfikacja
+płatności jednej metody może trafić na adres drugiej; potwierdzona płatność dostaje wtedy metodę z adresu notyfikacji
+i fałszywe ostrzeżenie `paid_with_previous_payment_method`.
 
 Notyfikacje z brakującym lub niepoprawnym nagłówkiem `Signature` albo niepoprawnym body dostają HTTP 400 i nie są
 zapisywane. Notyfikacje, do których nie pasuje żadna płatność, dostają HTTP 404. Gdy metoda płatności nie ma danych
@@ -112,6 +156,49 @@ nie pokazuje jeszcze statusu końcowego z notyfikacji, endpoint odpowiada HTTP 5
 w panelu Paynow. Płatność w Syliusie pozostaje zwrócona. Jeśli żądania zwrotu są przetwarzane asynchronicznie
 (`SYLIUS_MESSENGER_TRANSPORT_PAYMENT_REQUEST_DSN` inny niż `sync://`), ustaw `framework.router.default_uri` na publiczny
 adres sklepu, żeby adres notyfikacji był generowany poprawnie.
+
+## Założenia niepotwierdzone na sandboxie Paynow
+
+Te punkty pochodzą z dokumentacji Paynow i są pokryte testami na `tests/Support/FakePaynow.php`, który implementuje je
+zgodnie z opisem. Wiersze oznaczone „Potwierdzone 2026-12-21” sprawdzono na sandboxie Paynow (`tests/Sandbox`
+i bezpośrednie wywołania API z publicznymi kluczami sklepu sandboxowego) na kodzie tego wydania. Notyfikacji Paynow
+nie dało się sprawdzić: publiczny sklep sandboxowy wysyła je na adres ustawiony w jego panelu Paynow, nie do
+testowanego sklepu. Pozostałe wiersze sprawdź przed uruchomieniem produkcyjnym, z własnym sklepem sandboxowym Paynow
+i publicznym adresem sklepu.
+
+| Założenie | Sandbox | Gdzie |
+|-----------|---------|-------|
+| `POST /v3/payments` z podpisem v3 tworzy płatność i zwraca `paymentId`, `status` oraz `redirectUrl` paywalla; ten sam `Idempotency-Key` z tym samym body zwraca tę samą płatność, z innym body HTTP 400. | Potwierdzone 2026-12-21 | `PaynowClient`, `CapturePaymentRequestHandler` |
+| `GET /v3/payments/{paymentId}/status` zwraca `CONFIRMED` dla opłaconej płatności i `ERROR` dla nieudanej; kwoty i waluty nie zwraca, więc są porównywane z wartościami wysłanymi przy tworzeniu. | Potwierdzone 2026-12-21 | `PaynowClient`, `PaymentValidator` |
+| `REJECTED`, `ABANDONED` i `CANCELLED` oznaczają nieudaną płatność Paynow: żądanie płatności (capture) kończy się niepowodzeniem, a klient może zapłacić ponownie ze sklepu. Płatność `REJECTED`, tak jak `ERROR`, jest wtedy wygaszana w Paynow; płatność `ABANDONED` albo `CANCELLED` jest traktowana jako zamknięta i nie jest już sprawdzana. | Niepotwierdzone (widziane tylko `NEW`, `PENDING`, `CONFIRMED`, `ERROR` i `EXPIRED`) | `PaymentStatus`, `PaymentDetails`, `CaptureFailedListener` |
+| Płatność innego sklepu Paynow (inny klucz API) dostaje HTTP 404 przy odczycie statusu i przy `expire`. | Potwierdzone 2026-12-21 | `PaynowClient`, `StatusPaymentRequestHandler`, `CancelPaymentRequestHandler` |
+| `PATCH /v3/payments/{paymentId}/expire` odpowiada HTTP 204 dla płatności `NEW`, `PENDING` i `ERROR`, a status jest `EXPIRED` od razu po nim; dla płatności `EXPIRED` znów HTTP 204, dla `CONFIRMED` HTTP 409. | Potwierdzone 2026-12-21 | `PaynowClient`, `CancelPaymentRequestHandler`, `CaptureCancelledListener`, `CaptureFailedListener` |
+| Płatności wygaszonej w trakcie płacenia (trwa autoryzacja w banku lub kartą) nie da się już potwierdzić. | Niepotwierdzone (wygaszona płatność BLIK w `PENDING` została `EXPIRED`) | `CaptureCancelledListener` |
+| `expireRecoveredPayments: true` wygasza też płatność utworzoną przez ponowienie w Paynow (`ABANDONED`, nowy `paymentId` z tym samym `externalId`). Ponawianie trzeba wyłączyć w panelu Paynow. | Niepotwierdzone (w publicznym sklepie sandboxowym nie da się ustawić ponawiania) | `PaynowClient`, `CaptureFailedListener` |
+| `POST /v3/payments/{paymentId}/refunds` tworzy pełny zwrot (`PENDING`); ten sam `Idempotency-Key` z tym samym body zwraca ten sam zwrot, drugi pełny zwrot dostaje HTTP 400 (`REFUND_AMOUNT_TOO_LARGE`), a zwrot wygaszonej płatności HTTP 402. `reason` jest opcjonalne. | Potwierdzone 2026-12-21 | `PaynowClient`, `RefundPaymentRequestHandler` |
+| Paynow robi zwrot z salda sklepu i tylko przy włączonym dla sklepu harmonogramie wypłat „Once a day” (zob. [Zwroty](#zwroty)). | Niepotwierdzone (zwroty w sandboxie tylko przyjęte: HTTP 201, `PENDING`; `INSUFFICIENT_BALANCE_FUNDS` niewidziane, harmonogram wypłat publicznego sklepu sandboxowego nieznany) | `RefundPaymentRequestHandler` |
+| Po odrzuceniu zlecenia zwrotu z danym `Idempotency-Key` ten sam klucz z tym samym body dostaje HTTP 200 z pustym body; plugin oznacza wtedy zlecenie zwrotu jako nieudane. | Potwierdzone 2026-12-21 | `PaynowClient` |
+| Notyfikacje płatności są podpisane HMAC-SHA256 z surowego body (nagłówek `Signature`, sprawdzony na wektorach testowych z dokumentacji Paynow), a Paynow ponawia je po HTTP 5xx. | Niepotwierdzone | `SignatureVerifier`, `NotifyPaymentRequestHandler` |
+| Notyfikacje zwrotu trafiają na `notificationUrl` zwrotu z zachowanym query stringiem (`?externalId=…`), tylko dla statusu końcowego, i są ponawiane po HTTP 5xx. Paynow przyjmuje taki `notificationUrl`. | Potwierdzone 2026-12-21 tylko przyjęcie adresu (zwroty w sandboxie zostały w `PENDING` dłużej niż 30 minut) | `RefundPaymentRequestHandler`, `NotifyPaymentRequestHandler` |
+| `GET /v3/refunds/{refundId}/status` zwraca status zwrotu; dla zwrotu innego sklepu Paynow odpowiada HTTP 404. | Potwierdzone 2026-12-21 (tylko `PENDING`; `SUCCESSFUL`, `FAILED`, `CANCELLED` niewidziane) | `PaynowClient` |
+| Produkcyjne API (`api.paynow.pl`) zachowuje się jak sandbox. | Niepotwierdzone | `Environment` |
+
+## Testy na sandboxie Paynow
+
+Testy jednostkowe i integracyjne nie łączą się z Paynow. Wszystkie ich zapytania trafiają do fake'a sandboxa Paynow w pamięci
+(`tests/Support/FakePaynow.php`), który odrzuca każdy inny host. `tests/Sandbox` działa na prawdziwym sandboxie Paynow
+z publicznymi kluczami sklepu sandboxowego z [dokumentacji Paynow](https://docs.paynow.pl/docs/v3/integration).
+Tak jak testy integracyjne dziedziczy po `IntegrationTestCase`, więc potrzebuje bazy MySQL przygotowanej tak jak dla nich. Nie jest częścią CI i jest pomijany, dopóki go nie włączysz:
+
+```bash
+PAYNOW_SANDBOX=1 vendor/bin/phpunit --testsuite=sandbox
+```
+
+Bez dodatkowych ustawień tworzy, odczytuje i anuluje (wygasza) płatności. Z `PAYNOW_SANDBOX_MANUAL=1` wypisuje też
+strony paywalla sandboxa i czeka do pięciu minut na ich opłacenie testowym kodem BLIK (`111111` potwierdza, `444444`
+kończy się błędem), a potem sprawdza stan płatności i zwraca opłaconą płatność. Możesz je opłacić w przeglądarce
+albo przez `node tests/Sandbox/pay.cjs <url> <kod>` (Playwright). Notyfikacje Paynow nie dotrą do lokalnej maszyny,
+więc te testy odczytują stan płatności z API Paynow.
 
 ## Wymagania
 

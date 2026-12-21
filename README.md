@@ -5,10 +5,49 @@
 
 Paynow (mBank) payment gateway for Sylius 2, built on Sylius Payment Requests (no Payum).
 
-**Status: under construction.** The plugin adds the Paynow gateway configuration to the admin panel
-(environment, API key, signature key). Paying in the shop creates a Paynow payment and redirects the customer
-to Paynow. When the customer comes back, the payment status is read from the Paynow API and a confirmed payment marks
-the order as paid. Do not use it in production.
+Version 0.9 is a pre-release. Creating a payment, the status check after payment, expiring, cancelling and refunding
+were run against the Paynow sandbox on 2026-12-21, but Paynow notifications and some assumptions that the payment state
+depends on are not confirmed (see
+[Assumptions not confirmed on the Paynow sandbox](#assumptions-not-confirmed-on-the-paynow-sandbox)).
+Version 1.0 follows once they are checked.
+
+## Installation
+
+1. Add the GitHub repository (version 0.9 is not published on Packagist) and install the package:
+
+   ```bash
+   composer config repositories.refberg-sylius-paynow-plugin vcs https://github.com/refberg/SyliusPaynowPlugin
+   composer require refberg/sylius-paynow-plugin:^0.9
+   ```
+
+2. Register the bundle in `config/bundles.php`, if Symfony Flex did not do it:
+
+   ```php
+   Refberg\SyliusPaynowPlugin\RefbergSyliusPaynowPlugin::class => ['all' => true],
+   ```
+
+3. Make sure the Sylius gateway configuration encryption key exists (Sylius generates it during installation):
+
+   ```bash
+   bin/console sylius:payment:generate-key
+   ```
+
+4. Applications without the Sylius shop only: import the payment notification route, which Sylius otherwise imports
+   together with the shop routes, in `config/routes/sylius_payment.yaml`:
+
+   ```yaml
+   sylius_payment_notify:
+       resource: "@SyliusPaymentBundle/Resources/config/routing/integrations/sylius.yaml"
+   ```
+
+   Without this route, Paynow cannot deliver notifications and refund requests fail.
+
+No database migrations are needed. The plugin keeps its data in `sylius_payment.details`.
+
+## Configuration
+
+In the admin panel, create a payment method with the Paynow gateway and set the environment (sandbox or production),
+the API key and the signature key from the Paynow panel.
 
 The API key and the signature key are stored encrypted and are never shown again after saving. Leave the fields empty
 to keep the stored values.
@@ -34,6 +73,11 @@ to expire the payment (or, if the customer retried it in Paynow, the latest retr
 the shop. A Paynow error only logs a warning; then check the payment in the Paynow panel. When the customer switched
 to another payment method after paying in Paynow, the confirmed Paynow payment sets the payment method back
 to the Paynow method that was paid, records the `paid_with_previous_payment_method` warning and logs a warning.
+
+Paynow has one notification URL per shop (set in the Paynow panel), so use a separate Paynow shop (API key) for each
+Sylius payment method. If two Sylius payment methods use the same Paynow shop, a notification for a payment of one
+method may arrive at the URL of the other; the confirmed payment then gets the method of the notification URL and
+a false `paid_with_previous_payment_method` warning.
 
 Notifications with a missing or invalid `Signature` header or an invalid body get HTTP 400 and are not stored.
 Notifications that match no payment get HTTP 404. When the payment method has no credentials, the endpoint answers
@@ -119,6 +163,47 @@ the `sync://` transport, see [Notifications](#notifications)). A `FAILED` or `CA
 the refund in the Paynow panel. The payment stays refunded in Sylius. If refund requests are processed asynchronously
 (`SYLIUS_MESSENGER_TRANSPORT_PAYMENT_REQUEST_DSN` other than `sync://`), set `framework.router.default_uri` to the
 public shop URL, so the notification URL is generated correctly.
+
+## Assumptions not confirmed on the Paynow sandbox
+
+These points come from the Paynow documentation and are covered by tests against `tests/Support/FakePaynow.php`,
+which implements them as described. The rows marked "Confirmed 2026-12-21" were checked on the Paynow sandbox
+(`tests/Sandbox` and direct API calls with the public sandbox shop keys) on the code of this release. Paynow
+notifications could not be checked: the public sandbox shop sends them to the URL set in its Paynow panel, not
+to a shop under test. Check the other rows before going live, with your own Paynow sandbox shop and a public shop URL.
+
+| Assumption | Sandbox | Where |
+|------------|---------|-------|
+| `POST /v3/payments` with the v3 request signature creates a payment and returns `paymentId`, `status` and the paywall `redirectUrl`; the same `Idempotency-Key` with the same body returns the same payment, with another body HTTP 400. | Confirmed 2026-12-21 | `PaynowClient`, `CapturePaymentRequestHandler` |
+| `GET /v3/payments/{paymentId}/status` returns `CONFIRMED` for a paid payment and `ERROR` for a failed one; the amount and currency are not returned, so they are compared with the values sent on creation. | Confirmed 2026-12-21 | `PaynowClient`, `PaymentValidator` |
+| `REJECTED`, `ABANDONED` and `CANCELLED` mean that the Paynow payment failed: the capture payment request fails and the customer can pay again from the shop. A `REJECTED` payment, like an `ERROR` one, is then expired in Paynow; an `ABANDONED` or `CANCELLED` payment is treated as closed and is no longer checked. | Not confirmed (only `NEW`, `PENDING`, `CONFIRMED`, `ERROR` and `EXPIRED` seen) | `PaymentStatus`, `PaymentDetails`, `CaptureFailedListener` |
+| A payment of another Paynow shop (other API key) is answered with HTTP 404 by the status check and by `expire`. | Confirmed 2026-12-21 | `PaynowClient`, `StatusPaymentRequestHandler`, `CancelPaymentRequestHandler` |
+| `PATCH /v3/payments/{paymentId}/expire` answers HTTP 204 for `NEW`, `PENDING` and `ERROR` payments and the status is `EXPIRED` right after it; it answers HTTP 204 again for an `EXPIRED` payment and HTTP 409 for a `CONFIRMED` one. | Confirmed 2026-12-21 | `PaynowClient`, `CancelPaymentRequestHandler`, `CaptureCancelledListener`, `CaptureFailedListener` |
+| A payment expired while the customer is still paying (bank or card authorization in progress) cannot be confirmed afterwards. | Not confirmed (an expired `PENDING` BLIK payment stayed `EXPIRED`) | `CaptureCancelledListener` |
+| `expireRecoveredPayments: true` also expires the payment created by Paynow payment recovery (`ABANDONED`, a new `paymentId` with the same `externalId`). Recovery must be disabled in the Paynow panel. | Not confirmed (recovery cannot be set in the public sandbox shop) | `PaynowClient`, `CaptureFailedListener` |
+| `POST /v3/payments/{paymentId}/refunds` creates a full refund (`PENDING`); the same `Idempotency-Key` with the same body returns the same refund, a second full refund is refused with HTTP 400 (`REFUND_AMOUNT_TOO_LARGE`) and a refund of an expired payment with HTTP 402. `reason` is optional. | Confirmed 2026-12-21 | `PaynowClient`, `RefundPaymentRequestHandler` |
+| Paynow refunds from the shop balance and only with the "Once a day" payout schedule enabled for the shop (see [Refunds](#refunds)). | Not confirmed (sandbox refunds were only accepted: HTTP 201, `PENDING`; `INSUFFICIENT_BALANCE_FUNDS` not seen, the payout schedule of the public sandbox shop unknown) | `RefundPaymentRequestHandler` |
+| After a refund request with an `Idempotency-Key` was refused, the same key with the same body is answered with HTTP 200 and an empty body; the plugin then fails the refund payment request. | Confirmed 2026-12-21 | `PaynowClient` |
+| Payment notifications are signed with HMAC-SHA256 of the raw body (the `Signature` header, checked against the test vectors from the Paynow documentation) and Paynow retries them after HTTP 5xx. | Not confirmed | `SignatureVerifier`, `NotifyPaymentRequestHandler` |
+| Refund notifications are sent to the `notificationUrl` of the refund with its query string (`?externalId=…`) kept, only for the final status, and retried after HTTP 5xx. Paynow accepts such a `notificationUrl`. | Only the acceptance confirmed 2026-12-21 (sandbox refunds stayed `PENDING` for more than 30 minutes) | `RefundPaymentRequestHandler`, `NotifyPaymentRequestHandler` |
+| `GET /v3/refunds/{refundId}/status` returns the refund status; for a refund of another Paynow shop it answers HTTP 404. | Confirmed 2026-12-21 (`PENDING` only; `SUCCESSFUL`, `FAILED`, `CANCELLED` not seen) | `PaynowClient` |
+| The production API (`api.paynow.pl`) behaves like the sandbox. | Not confirmed | `Environment` |
+
+## Tests against the Paynow sandbox
+
+Unit and integration tests never call Paynow. All their requests go to an in-memory fake of the Paynow sandbox (`tests/Support/FakePaynow.php`),
+which rejects any other host. `tests/Sandbox` runs against the real Paynow sandbox with the public sandbox shop keys
+from the [Paynow documentation](https://docs.paynow.pl/docs/v3/integration). Like the integration tests, it extends `IntegrationTestCase`, so it needs the MySQL database set up as for them. It is not part of CI and is skipped unless enabled:
+
+```bash
+PAYNOW_SANDBOX=1 vendor/bin/phpunit --testsuite=sandbox
+```
+
+Without more settings it creates, reads and cancels (expires) payments. With `PAYNOW_SANDBOX_MANUAL=1` it also prints
+sandbox paywall pages and waits up to five minutes for them to be paid with a BLIK test code (`111111` confirms,
+`444444` ends in an error), then checks the payment state and refunds the paid payment. You can pay them in a browser
+or with `node tests/Sandbox/pay.cjs <url> <code>` (Playwright). Paynow notifications cannot reach a local machine,
+so these tests read the payment state from the Paynow API.
 
 ## Requirements
 
