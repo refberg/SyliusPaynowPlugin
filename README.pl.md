@@ -173,9 +173,8 @@ adres sklepu, żeby adres notyfikacji był generowany poprawnie.
 Te punkty pochodzą z dokumentacji Paynow i są pokryte testami na `tests/Support/FakePaynow.php`, który implementuje je
 zgodnie z opisem. Kolumna „Sandbox” mówi, co i kiedy sprawdzono na sandboxie Paynow: 2026-12-21 z wersją 0.9
 (`tests/Sandbox` i bezpośrednie wywołania API z publicznymi kluczami sklepu sandboxowego), a 2026-12-22 z osobnym
-sklepem sandboxowym, którego adres notyfikacji wskazywał na aplikację testową. Żadnej notyfikacji
-nie sprawdzono na żywo na końcowym kodzie wersji 1.0.0, tylko na kodzie sprzed obsługi HTTP 404 z API Paynow przy
-przetwarzaniu notyfikacji. `tests/Sandbox` (utworzenie, odczyt i anulowanie płatności, zlecenie zwrotu) uruchomiono
+sklepem sandboxowym, którego adres notyfikacji wskazywał na aplikację testową.
+Notyfikacje płatności sprawdzono na żywo na końcowym kodzie wersji 1.0.0. `tests/Sandbox` (utworzenie, odczyt i anulowanie płatności, zlecenie zwrotu) uruchomiono
 ponownie 2026-12-22, przed ostatnią zmianą kodu, która dotyczy tylko notyfikacji o zwrocie.
 Wiersze niepotwierdzone w pełni sprawdź przed uruchomieniem produkcyjnym, z własnym sklepem
 sandboxowym Paynow i publicznym adresem sklepu.
@@ -192,7 +191,7 @@ sandboxowym Paynow i publicznym adresem sklepu.
 | `POST /v3/payments/{paymentId}/refunds` tworzy pełny zwrot (`PENDING`); ten sam `Idempotency-Key` z tym samym body zwraca ten sam zwrot, drugi pełny zwrot dostaje HTTP 400 (`REFUND_AMOUNT_TOO_LARGE`), a zwrot wygaszonej płatności HTTP 402. `reason` jest opcjonalne. | Potwierdzone 2026-12-21 | `PaynowClient`, `RefundPaymentRequestHandler` |
 | Paynow robi zwrot z salda sklepu i tylko przy włączonym dla sklepu harmonogramie wypłat „Once a day” (zob. [Zwroty](#zwroty)). | Potwierdzone 2026-12-22 tylko saldo: saldo sklepu w panelu Paynow spadło o kwotę zwrotów zaraz po ich zleceniu, gdy zwroty były jeszcze w `PENDING`. Warunku harmonogramu wypłat i `INSUFFICIENT_BALANCE_FUNDS` nie sprawdzono | `RefundPaymentRequestHandler` |
 | Po odrzuceniu zlecenia zwrotu z danym `Idempotency-Key` ten sam klucz z tym samym body dostaje HTTP 200 z pustym body; plugin oznacza wtedy zlecenie zwrotu jako nieudane. | Potwierdzone 2026-12-21 | `PaynowClient` |
-| Notyfikacje płatności są podpisane HMAC-SHA256 z surowego body (nagłówek `Signature`, sprawdzony na wektorach testowych z dokumentacji Paynow), a Paynow ponawia je po HTTP 5xx. | Potwierdzone 2026-12-22 (ponawianie sprawdzone po HTTP 503 wymuszonym przed aplikacją i tylko przez pierwsze ok. 5 minut: po ok. 1, 2, 3 i 5 minutach) | `SignatureVerifier`, `NotifyPaymentRequestHandler` |
+| Notyfikacje płatności są podpisane HMAC-SHA256 z surowego body (nagłówek `Signature`, sprawdzony na wektorach testowych z dokumentacji Paynow), a Paynow ponawia je po HTTP 5xx. | Potwierdzone 2026-12-22 (ponawianie sprawdzone po HTTP 503 wymuszonym przed aplikacją, tylko przez pierwsze ok. 5 minut: po ok. 1, 2, 3 i 5 minutach; oraz raz, po ok. 1 minucie, po HTTP 500 z pluginu wywołanym symulowanym HTTP 404 z API Paynow) | `SignatureVerifier`, `NotifyPaymentRequestHandler` |
 | Notyfikacje zwrotu trafiają na `notificationUrl` zwrotu z zachowanym query stringiem (`?externalId=…`), tylko dla statusu końcowego, i są ponawiane po HTTP 5xx. Paynow przyjmuje taki `notificationUrl`. | Potwierdzone 2026-12-21 tylko przyjęcie adresu. Notyfikacje są niepotwierdzone: zwroty w sandboxie zostały w `PENDING` dłużej niż 2 godziny i nie przyszła żadna notyfikacja zwrotu (2026-12-22) | `RefundPaymentRequestHandler`, `NotifyPaymentRequestHandler` |
 | `GET /v3/refunds/{refundId}/status` zwraca status zwrotu; dla zwrotu innego sklepu Paynow odpowiada HTTP 404. | Potwierdzone 2026-12-21 tylko dla `PENDING`; statusy końcowe `SUCCESSFUL`, `FAILED` i `CANCELLED` są niepotwierdzone (2026-12-22 zwroty nadal `PENDING` po ponad 2 godzinach) | `PaynowClient` |
 | Produkcyjne API (`api.paynow.pl`) zachowuje się jak sandbox. | Niepotwierdzone | `Environment` |
