@@ -405,13 +405,15 @@ final class ShopPaymentFlowTest extends IntegrationTestCase
         self::assertCount(0, $this->paynow->requests('GET'));
     }
 
-    public function test_paynow_error_while_handling_a_notification_lets_paynow_retry(): void
+    #[TestWith([503, 'SYSTEM_TEMPORARILY_UNAVAILABLE'])]
+    #[TestWith([404, 'NOT_FOUND'])]
+    public function test_paynow_error_while_handling_a_notification_lets_paynow_retry(int $httpStatus, string $errorType): void
     {
         $payment = $this->createPlacedOrder();
         $this->payInShop();
         [$paymentId] = $this->paynow->paymentIds();
         $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_CONFIRMED);
-        $this->paynow->failNextRequest(503);
+        $this->paynow->failNextRequest($httpStatus, $errorType);
 
         self::assertGreaterThanOrEqual(500, $this->notifyPayment($paymentId)->getStatusCode());
         self::assertSame('new', $this->reloadPayment($payment)->getState());

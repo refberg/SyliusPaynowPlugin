@@ -105,7 +105,7 @@ final readonly class NotifyPaymentRequestHandler
         try {
             $result = $this->synchronizer->synchronize($payment, $notification->paymentId, $credentials, $notification->externalId);
         } catch (PaynowApiException $exception) {
-            $this->failOrRethrow($paymentRequest, $exception);
+            $this->failOrRethrow($paymentRequest, $exception, ['payment_id' => $payment->getId(), 'paynow_payment_id' => $notification->paymentId]);
 
             return;
         }
@@ -142,7 +142,7 @@ final readonly class NotifyPaymentRequestHandler
         try {
             $refund = $this->client->getRefundStatus($credentials, $notification->refundId);
         } catch (PaynowApiException $exception) {
-            $this->failOrRethrow($paymentRequest, $exception);
+            $this->failOrRethrow($paymentRequest, $exception, ['payment_id' => $payment->getId(), 'paynow_refund_id' => $notification->refundId]);
 
             return;
         }
@@ -179,10 +179,19 @@ final readonly class NotifyPaymentRequestHandler
     }
 
     /**
+     * @param array<string, mixed> $logContext
+     *
      * @throws PaynowApiException
      */
-    private function failOrRethrow(PaymentRequestInterface $paymentRequest, PaynowApiException $exception): void
+    private function failOrRethrow(PaymentRequestInterface $paymentRequest, PaynowApiException $exception, array $logContext): void
     {
+        // The plugin created this payment or refund in Paynow, whose API may answer 404 right after the creation.
+        if ($exception->isNotFound()) {
+            $this->logger->warning('Paynow API does not find the notified payment or refund; the notification will be retried. If it repeats, check the API key of the payment method.', $logContext);
+
+            throw $exception;
+        }
+
         // Rejected credentials are fixed by the merchant, so Paynow should keep retrying until then.
         if ($exception->isTransient() || $exception->isAuthenticationFailure()) {
             throw $exception;

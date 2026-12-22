@@ -229,8 +229,33 @@ final class NotifyPaymentRequestHandlerTest extends TestCase
         }
     }
 
-    #[TestWith([404])]
+    public function test_payment_not_found_in_the_api_is_logged_and_rethrown_so_paynow_retries(): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::payment($method, ['P-1']);
+        $capture = self::request($payment, $method, PaymentRequestInterface::ACTION_CAPTURE, PaymentRequestInterface::STATE_PROCESSING, 'P-1');
+        $notifyRequest = self::notifyRequest($payment, $method, 'P-1');
+        $exception = new PaynowApiException('Reading Paynow payment status failed (HTTP 404: NOT_FOUND).', 404, 'NOT_FOUND');
+
+        try {
+            $this->handle($notifyRequest, [$capture, $notifyRequest], [], $exception);
+            self::fail('The API error was not rethrown.');
+        } catch (PaynowApiException $thrown) {
+            self::assertSame($exception, $thrown);
+        }
+
+        self::assertSame(PaymentRequestInterface::STATE_NEW, $notifyRequest->getState());
+        self::assertSame(PaymentRequestInterface::STATE_PROCESSING, $capture->getState());
+        self::assertSame(PaymentInterface::STATE_NEW, $payment->getState());
+        self::assertSame(PaymentStatus::STATUS_NEW, PaymentDetails::of($payment)->getStatus('P-1'));
+        self::assertCount(1, $this->logger->records);
+        self::assertSame('warning', $this->logger->records[0]['level']);
+        self::assertSame(['payment_id' => 42, 'paynow_payment_id' => 'P-1'], $this->logger->records[0]['context']);
+        $this->assertLogHasNoSecrets();
+    }
+
     #[TestWith([400])]
+    #[TestWith([409])]
     public function test_other_api_error_fails_the_notify_request(int $httpStatus): void
     {
         $method = self::paynowMethod();
@@ -421,19 +446,46 @@ final class NotifyPaymentRequestHandlerTest extends TestCase
         self::assertSame(PaymentRequestInterface::STATE_NEW, $notifyRequest->getState());
     }
 
-    public function test_refund_unknown_to_the_api_fails_the_notify_request(): void
+    public function test_refund_not_found_in_the_api_is_logged_and_rethrown_so_paynow_retries(): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::refundedPayment($method);
+        $notifyRequest = self::refundNotifyRequest($payment, $method, 'R-1', RefundStatus::STATUS_SUCCESSFUL);
+        $exception = new PaynowApiException('Reading Paynow refund status failed (HTTP 404: NOT_FOUND).', 404, 'NOT_FOUND');
+        $client = self::createStub(PaynowClientInterface::class);
+        $client->method('getRefundStatus')->willThrowException($exception);
+
+        try {
+            $this->handle($notifyRequest, [$notifyRequest], [], client: $client);
+            self::fail('The API error was not rethrown.');
+        } catch (PaynowApiException $thrown) {
+            self::assertSame($exception, $thrown);
+        }
+
+        self::assertSame(PaymentRequestInterface::STATE_NEW, $notifyRequest->getState());
+        self::assertSame(RefundStatus::STATUS_PENDING, PaymentDetails::of($payment)->getRefundStatus('R-1'));
+        self::assertCount(1, $this->logger->records);
+        self::assertSame('warning', $this->logger->records[0]['level']);
+        self::assertSame(['payment_id' => 42, 'paynow_refund_id' => 'R-1'], $this->logger->records[0]['context']);
+        $this->assertLogHasNoSecrets();
+    }
+
+    #[TestWith([400])]
+    #[TestWith([409])]
+    public function test_other_api_error_reading_the_refund_fails_the_notify_request(int $httpStatus): void
     {
         $method = self::paynowMethod();
         $payment = self::refundedPayment($method);
         $notifyRequest = self::refundNotifyRequest($payment, $method, 'R-1', RefundStatus::STATUS_SUCCESSFUL);
         $client = self::createStub(PaynowClientInterface::class);
-        $client->method('getRefundStatus')->willThrowException(new PaynowApiException('Reading Paynow refund status failed (HTTP 404: NOT_FOUND).', 404, 'NOT_FOUND'));
+        $client->method('getRefundStatus')->willThrowException(new PaynowApiException('Reading Paynow refund status failed.', $httpStatus));
 
         $this->handle($notifyRequest, [$notifyRequest], [], client: $client);
 
         self::assertSame(PaymentRequestInterface::STATE_FAILED, $notifyRequest->getState());
-        self::assertSame(['error' => 'Reading Paynow refund status failed (HTTP 404: NOT_FOUND).'], $notifyRequest->getResponseData());
+        self::assertSame(['error' => 'Reading Paynow refund status failed.'], $notifyRequest->getResponseData());
         self::assertSame(RefundStatus::STATUS_PENDING, PaymentDetails::of($payment)->getRefundStatus('R-1'));
+        self::assertSame([], $this->logger->records);
     }
 
     public function test_completed_payment_without_a_method_gets_the_paid_method(): void
