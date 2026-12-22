@@ -135,6 +135,7 @@ return static function (ContainerConfigurator $container): void {
         ],
         StatusPaymentRequestHandler::class => [
             service(PaymentSynchronizerInterface::class),
+            service(PaynowClientInterface::class),
             service(PaymentLockerInterface::class),
         ],
         NotifyPaymentRequestHandler::class => [

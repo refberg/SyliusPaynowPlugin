@@ -17,6 +17,13 @@
   the confirmed Paynow payment marks the payment as paid and restores the paid method also when the customer had
   switched the order to another payment method. In 0.9.1 the API then answered with HTTP 422 and the payment was not
   marked as paid. The customer's return to the shop was not affected.
+- When a Paynow payment completes the payment, the plugin reads the status of the other open Paynow payments of that
+  payment, asks Paynow to expire those that may still be paid and reads their status again, to reduce the risk that
+  the customer pays twice.
+  In 0.9.1, when the customer switched the payment method and opened a second Paynow payment (with another Paynow
+  method, or with the same one after switching away and back), and then the first one was confirmed, the second one
+  could still be paid and nothing was logged about it. A Paynow error does not block the paid payment and is logged
+  as an error; when Paynow is unreachable, the remaining open payments are not checked and their IDs are logged.
 
 ## [0.9.1] - 2026-12-21
 

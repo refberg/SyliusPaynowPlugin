@@ -101,6 +101,14 @@ zapisywać tę metodę, i płatności Paynow, których metodę usunięto, są od
 Paynow, której metoda nie jest już skonfigurowaną metodą Paynow (niepełne ustawienia albo inna bramka), jest pomijana
 z ostrzeżeniem w logu, a pozostałe płatności Paynow są sprawdzane dalej.
 
+Gdy płatność Paynow opłaci płatność, plugin prosi Paynow o wygaszenie pozostałych otwartych płatności Paynow tej
+płatności i ponownie odczytuje ich status. Płatność już opłacona nie jest wygaszana: zostaje zapisana jako
+`duplicate_payment` w szczegółach płatności i wymaga ręcznego zwrotu. Jeśli kwota lub waluta płatności w Syliusie
+zmieniła się od utworzenia tej drugiej płatności Paynow, `duplicate_payment` nie powstaje, jest tylko błąd w logu.
+Błąd trafia do logu także wtedy, gdy wygaszenie się nie uda lub nie zostanie potwierdzone. Gdy Paynow jest
+nieosiągalny, pozostałe płatności nie są sprawdzane, a w logu jest błąd z ich identyfikatorami. Po każdym z tych błędów
+sprawdź płatności w panelu Paynow.
+
 ## Anulowanie
 
 Gdy płatność Paynow zostanie anulowana w Syliusie (np. razem z zamówieniem), plugin wygasza w Paynow wszystkie

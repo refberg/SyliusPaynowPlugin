@@ -14,7 +14,10 @@ use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
 use Symfony\Component\HttpFoundation\Response;
 use Tests\Refberg\SyliusPaynowPlugin\Support\FakePaynow;
+use function array_filter;
 use function json_encode;
+use function sprintf;
+use function str_contains;
 use function substr;
 use const JSON_PRETTY_PRINT;
 use const JSON_THROW_ON_ERROR;
@@ -673,6 +676,136 @@ final class ShopPaymentFlowTest extends IntegrationTestCase
         self::assertSame([['type' => PaymentDetails::WARNING_PAYMENT_METHOD_CHANGED, 'payment_id' => $firstPaymentId]], PaymentDetails::of($payment)->warnings());
     }
 
+    #[TestWith(['notification'])]
+    #[TestWith(['return'])]
+    #[TestWith(['api'])]
+    public function test_other_open_paynow_payment_is_expired_when_the_old_one_pays_the_payment(string $confirmedBy): void
+    {
+        [$payment, $paidPaymentId, $otherPaymentId] = $this->createPaymentWithTwoPaynowPayments('PAYNOW2');
+        $this->paynow->setStatus($paidPaymentId, PaymentStatus::STATUS_CONFIRMED);
+
+        if ('notification' === $confirmedBy) {
+            self::assertSame(Response::HTTP_OK, $this->notifyPayment($paidPaymentId)->getStatusCode());
+        } elseif ('return' === $confirmedBy) {
+            self::assertTrue($this->returnFromPaynow($paidPaymentId)->isRedirect());
+        } else {
+            $this->postPaymentRequest([
+                'paymentId' => $payment->getId(),
+                'paymentMethodCode' => self::METHOD_CODE,
+                'action' => PaymentRequestInterface::ACTION_STATUS,
+            ]);
+            self::assertSame(Response::HTTP_CREATED, $this->client->getResponse()->getStatusCode());
+        }
+
+        $payment = $this->reloadPayment($payment);
+        self::assertSame('completed', $payment->getState());
+        self::assertSame($paidPaymentId, PaymentDetails::of($payment)->getCompletedPaymentId());
+        self::assertSame(self::METHOD_CODE, $payment->getMethod()?->getCode());
+        self::assertSame(PaymentStatus::STATUS_EXPIRED, $this->paynow->payment($otherPaymentId)['status']);
+        self::assertSame(PaymentStatus::STATUS_EXPIRED, PaymentDetails::of($payment)->getStatus($otherPaymentId));
+    }
+
+    public function test_other_open_paynow_payment_of_the_same_method_is_expired_when_the_old_one_pays_the_payment(): void
+    {
+        [$payment, $paidPaymentId, $otherPaymentId] = $this->createPaymentWithTwoPaynowPayments(self::METHOD_CODE);
+        $this->paynow->setStatus($paidPaymentId, PaymentStatus::STATUS_CONFIRMED);
+
+        self::assertSame(Response::HTTP_OK, $this->notifyPayment($paidPaymentId)->getStatusCode());
+
+        self::assertSame(PaymentStatus::STATUS_EXPIRED, $this->paynow->payment($otherPaymentId)['status']);
+        $details = $this->details($payment);
+        self::assertSame($paidPaymentId, $details->getCompletedPaymentId());
+        self::assertSame(PaymentStatus::STATUS_EXPIRED, $details->getStatus($otherPaymentId));
+        self::assertSame([], $details->warnings());
+    }
+
+    #[TestWith([PaymentStatus::STATUS_REJECTED])]
+    #[TestWith([PaymentStatus::STATUS_ERROR])]
+    public function test_other_paynow_payment_that_may_be_retried_in_paynow_is_expired(string $status): void
+    {
+        [$payment, $paidPaymentId, $otherPaymentId] = $this->createPaymentWithTwoPaynowPayments('PAYNOW2');
+        $this->paynow->setStatus($paidPaymentId, PaymentStatus::STATUS_CONFIRMED);
+        $this->paynow->setStatus($otherPaymentId, $status);
+
+        self::assertSame(Response::HTTP_OK, $this->notifyPayment($paidPaymentId)->getStatusCode());
+
+        self::assertCount(1, $this->expireRequests($otherPaymentId));
+        $details = $this->details($payment);
+        self::assertSame($paidPaymentId, $details->getCompletedPaymentId());
+        self::assertSame(PaymentStatus::STATUS_EXPIRED, $details->getStatus($otherPaymentId));
+    }
+
+    public function test_other_paynow_payment_with_another_amount_does_not_block_the_paid_one(): void
+    {
+        [$payment, $paidPaymentId, $otherPaymentId] = $this->createPaymentWithTwoPaynowPayments(self::METHOD_CODE);
+        $details = PaymentDetails::of($payment);
+        $details->addPayment($otherPaymentId, $this->externalId($otherPaymentId), 999, 'PLN', PaymentStatus::STATUS_NEW, self::METHOD_CODE);
+        $details->save();
+        $this->em()->flush();
+        $this->paynow->setStatus($paidPaymentId, PaymentStatus::STATUS_CONFIRMED);
+        $this->paynow->setStatus($otherPaymentId, PaymentStatus::STATUS_CONFIRMED);
+        $this->paynow->failNextRequest(409, 'CONFLICT', sprintf('#/%s/expire$#', $otherPaymentId));
+
+        self::assertSame(Response::HTTP_OK, $this->notifyPayment($paidPaymentId)->getStatusCode());
+
+        self::assertCount(1, $this->expireRequests($otherPaymentId));
+        self::assertSame('completed', $this->reloadPayment($payment)->getState());
+        $details = $this->details($payment);
+        self::assertSame($paidPaymentId, $details->getCompletedPaymentId());
+        self::assertSame([], $details->warnings());
+    }
+
+    public function test_other_paynow_payment_already_paid_is_recorded_as_a_duplicate_and_not_expired(): void
+    {
+        [$payment, $paidPaymentId, $otherPaymentId] = $this->createPaymentWithTwoPaynowPayments('PAYNOW2');
+        $this->paynow->setStatus($paidPaymentId, PaymentStatus::STATUS_CONFIRMED);
+        $this->paynow->setStatus($otherPaymentId, PaymentStatus::STATUS_CONFIRMED);
+
+        self::assertSame(Response::HTTP_OK, $this->notifyPayment($paidPaymentId)->getStatusCode());
+
+        self::assertSame([], $this->expireRequests($otherPaymentId));
+        $details = $this->details($payment);
+        self::assertSame($paidPaymentId, $details->getCompletedPaymentId());
+        self::assertContains(['type' => PaymentDetails::WARNING_DUPLICATE_PAYMENT, 'payment_id' => $otherPaymentId], $details->warnings());
+    }
+
+    #[TestWith([503, 'SYSTEM_TEMPORARILY_UNAVAILABLE', 'status', 0])]
+    #[TestWith([409, 'CONFLICT', 'expire', 1])]
+    public function test_paynow_error_for_the_other_open_payment_does_not_block_the_paid_one(int $httpStatus, string $errorType, string $endpoint, int $expireRequests): void
+    {
+        [$payment, $paidPaymentId, $otherPaymentId] = $this->createPaymentWithTwoPaynowPayments(self::METHOD_CODE);
+        $this->paynow->setStatus($paidPaymentId, PaymentStatus::STATUS_CONFIRMED);
+        $this->paynow->failNextRequest($httpStatus, $errorType, sprintf('#/%s/%s$#', $otherPaymentId, $endpoint));
+
+        self::assertSame(Response::HTTP_OK, $this->notifyPayment($paidPaymentId)->getStatusCode());
+
+        self::assertCount($expireRequests, $this->expireRequests($otherPaymentId));
+        self::assertSame('completed', $this->reloadPayment($payment)->getState());
+        self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $this->paymentRequests(PaymentRequestInterface::ACTION_NOTIFY)[0]->getState());
+
+        $this->paynow->setStatus($otherPaymentId, PaymentStatus::STATUS_CONFIRMED);
+        self::assertSame(Response::HTTP_OK, $this->notifyPayment($otherPaymentId)->getStatusCode());
+
+        $details = $this->details($payment);
+        self::assertSame($paidPaymentId, $details->getCompletedPaymentId());
+        self::assertSame([['type' => PaymentDetails::WARNING_DUPLICATE_PAYMENT, 'payment_id' => $otherPaymentId]], $details->warnings());
+    }
+
+    public function test_other_open_payment_of_a_method_without_credentials_does_not_block_the_paid_one(): void
+    {
+        [$payment, $paidPaymentId, $otherPaymentId] = $this->createPaymentWithTwoPaynowPayments('PAYNOW2');
+        $this->reloadPayment($payment)->getMethod()?->getGatewayConfig()?->setConfig([PaynowGateway::CONFIG_ENVIRONMENT => 'sandbox']);
+        $this->em()->flush();
+        $this->paynow->setStatus($paidPaymentId, PaymentStatus::STATUS_CONFIRMED);
+
+        self::assertSame(Response::HTTP_OK, $this->notifyPayment($paidPaymentId)->getStatusCode());
+
+        $payment = $this->reloadPayment($payment);
+        self::assertSame('completed', $payment->getState());
+        self::assertSame(self::METHOD_CODE, $payment->getMethod()?->getCode());
+        self::assertSame([], array_filter($this->paynow->requests(), static fn (array $request): bool => str_contains($request['path'], $otherPaymentId)));
+    }
+
     public function test_notification_for_a_method_without_credentials_returns_503_so_paynow_retries(): void
     {
         $payment = $this->createPlacedOrder();
@@ -703,5 +836,41 @@ final class ShopPaymentFlowTest extends IntegrationTestCase
         $this->em()->flush();
 
         return $this->reloadPayment($payment);
+    }
+
+    /**
+     * The customer opens a Paynow payment, switches the payment method and opens another one with $secondMethodCode.
+     *
+     * @return array{PaymentInterface, string, string}
+     */
+    private function createPaymentWithTwoPaynowPayments(string $secondMethodCode): array
+    {
+        $payment = $this->createPlacedOrder();
+        $paynow = $payment->getMethod();
+        self::assertNotNull($paynow);
+        $this->payInShop();
+
+        $payment = $this->reloadPayment($payment);
+        if (self::METHOD_CODE === $secondMethodCode) {
+            $payment->setMethod($this->createBankTransferMethod($payment));
+            $this->em()->flush();
+            $payment = $this->reloadPayment($payment);
+            $payment->setMethod($this->em()->find($paynow::class, $paynow->getId()));
+        } else {
+            $payment->setMethod($this->createPaynowMethod($secondMethodCode, FakePaynow::OTHER_API_KEY, FakePaynow::OTHER_SIGNATURE_KEY));
+        }
+        $this->em()->flush();
+        $this->payInShop();
+        [$firstPaymentId, $secondPaymentId] = $this->paynow->paymentIds();
+
+        return [$this->reloadPayment($payment), $firstPaymentId, $secondPaymentId];
+    }
+
+    /**
+     * @return array<int, array{method: string, path: string, body: string, headers: array<string, string>}>
+     */
+    private function expireRequests(string $paymentId): array
+    {
+        return array_filter($this->paynow->requests('PATCH'), static fn (array $request): bool => str_contains($request['path'], $paymentId));
     }
 }

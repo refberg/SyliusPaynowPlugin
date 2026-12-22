@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Refberg\SyliusPaynowPlugin\Unit\CommandHandler;
 
 use PHPUnit\Framework\Attributes\TestWith;
+use PHPUnit\Framework\MockObject\Stub;
 use PHPUnit\Framework\TestCase;
 use Refberg\SyliusPaynowPlugin\Api\Exception\PaynowApiException;
 use Refberg\SyliusPaynowPlugin\Api\Exception\PaynowException;
@@ -15,10 +16,14 @@ use Refberg\SyliusPaynowPlugin\Api\PaynowClientInterface;
 use Refberg\SyliusPaynowPlugin\Command\NotifyPaymentRequest;
 use Refberg\SyliusPaynowPlugin\CommandHandler\NotifyPaymentRequestHandler;
 use Refberg\SyliusPaynowPlugin\Config\CredentialsResolver;
+use Refberg\SyliusPaynowPlugin\Config\PaynowCredentials;
 use Refberg\SyliusPaynowPlugin\Notification\NotificationParser;
+use Refberg\SyliusPaynowPlugin\Order\PaymentValidator;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentDetails;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentLockerInterface;
+use Refberg\SyliusPaynowPlugin\Payment\PaymentStateApplier;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentStateApplierInterface;
+use Refberg\SyliusPaynowPlugin\Payment\PaymentSynchronizer;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentSynchronizerInterface;
 use Refberg\SyliusPaynowPlugin\PaynowGateway;
 use Refberg\SyliusPaynowPlugin\Signature\SignatureVerifier;
@@ -35,6 +40,7 @@ use Sylius\Component\Payment\Repository\PaymentRequestRepositoryInterface;
 use Tests\Refberg\SyliusPaynowPlugin\Support\FakePaynow;
 use Tests\Refberg\SyliusPaynowPlugin\Support\MemoryLogger;
 use Tests\Refberg\SyliusPaynowPlugin\Support\PaymentStateMachine;
+use function array_column;
 use function array_filter;
 use function array_values;
 use function base64_encode;
@@ -56,6 +62,9 @@ final class NotifyPaymentRequestHandlerTest extends TestCase
     /** @var list<array{string, string|null}> request state and payment method code at each save */
     private array $saved = [];
 
+    /** @var list<array{string, string}> Paynow payment ID and API key of each expire request */
+    private array $expired = [];
+
     protected function setUp(): void
     {
         $this->logger = new MemoryLogger();
@@ -74,7 +83,7 @@ final class NotifyPaymentRequestHandlerTest extends TestCase
 
         $this->handle($notifyRequest, [$capture, $otherCapture, $notifyRequest], ['P-1' => PaymentStatus::STATUS_CONFIRMED, 'P-2' => PaymentStatus::STATUS_REJECTED]);
 
-        self::assertSame([['P-1', self::EXTERNAL_ID]], $this->synchronized);
+        self::assertSame([['P-1', self::EXTERNAL_ID], ['P-2', null], ['P-2', null]], $this->synchronized);
         self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $capture->getState());
         self::assertSame(PaymentRequestInterface::STATE_PROCESSING, $otherCapture->getState());
         self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $notifyRequest->getState());
@@ -515,25 +524,212 @@ final class NotifyPaymentRequestHandlerTest extends TestCase
         self::assertSame($paidMethod, $payment->getMethod());
     }
 
+    #[TestWith([PaymentStateApplierInterface::RESULT_COMPLETED, true])]
+    #[TestWith([PaymentStateApplierInterface::RESULT_UNCHANGED, false])]
+    #[TestWith([PaymentStateApplierInterface::RESULT_WARNING, false])]
+    public function test_only_a_completed_payment_expires_the_other_open_payments(string $result, bool $expired): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::payment($method, ['P-1', 'P-2']);
+        $notifyRequest = self::notifyRequest($payment, $method, 'P-1');
+
+        $this->handle($notifyRequest, [$notifyRequest], ['P-1' => PaymentStatus::STATUS_CONFIRMED], result: $result);
+
+        self::assertSame($expired ? [['P-2', FakePaynow::API_KEY]] : [], $this->expired);
+        self::assertSame($expired ? [['P-1', self::EXTERNAL_ID], ['P-2', null], ['P-2', null]] : [['P-1', self::EXTERNAL_ID]], $this->synchronized);
+        self::assertSame($expired ? PaymentStatus::STATUS_EXPIRED : PaymentStatus::STATUS_NEW, PaymentDetails::of($payment)->getStatus('P-2'));
+        self::assertSame([], $this->logger->records);
+    }
+
+    public function test_other_payment_closed_in_paynow_is_not_expired(): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::payment($method, ['P-1', 'P-2']);
+        $notifyRequest = self::notifyRequest($payment, $method, 'P-1');
+
+        $this->handle($notifyRequest, [$notifyRequest], ['P-1' => PaymentStatus::STATUS_CONFIRMED, 'P-2' => PaymentStatus::STATUS_ABANDONED]);
+
+        self::assertSame([], $this->expired);
+        self::assertSame(PaymentStatus::STATUS_ABANDONED, PaymentDetails::of($payment)->getStatus('P-2'));
+    }
+
+    #[TestWith(['status'])]
+    #[TestWith(['expire'])]
+    #[TestWith(['status after expire'])]
+    public function test_api_error_for_one_open_payment_is_logged_and_the_next_one_is_expired(string $failing): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::payment($method, ['P-1', 'P-2', 'P-3']);
+        $notifyRequest = self::notifyRequest($payment, $method, 'P-3');
+
+        $this->handleWithFailure($notifyRequest, $failing, new PaynowApiException('Paynow API answered with HTTP 409.', 409));
+
+        self::assertSame(PaymentStatus::STATUS_EXPIRED, PaymentDetails::of($payment)->getStatus('P-1'));
+        self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $notifyRequest->getState());
+        self::assertCount(1, $this->logger->records);
+        self::assertSame('error', $this->logger->records[0]['level']);
+        self::assertSame(['payment_id' => 42, 'paynow_payment_id' => 'P-2', 'reason' => 'Paynow API answered with HTTP 409.'], $this->logger->records[0]['context']);
+        $this->assertLogHasNoSecrets();
+    }
+
+    #[TestWith(['status'])]
+    #[TestWith(['expire'])]
+    #[TestWith(['status after expire'])]
+    public function test_transport_error_stops_the_calls_for_the_remaining_open_payments(string $failing): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::payment($method, ['P-0', 'P-1', 'P-2', 'P-3']);
+        $notifyRequest = self::notifyRequest($payment, $method, 'P-3');
+
+        $this->handleWithFailure($notifyRequest, $failing, new PaynowTransportException('Could not reach Paynow API.'));
+
+        self::assertSame('status after expire' === $failing ? ['P-2'] : [], array_column($this->expired, 0));
+        self::assertNotContains('P-1', array_column($this->synchronized, 0));
+        self::assertNotContains('P-0', array_column($this->synchronized, 0));
+        self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $notifyRequest->getState());
+        self::assertCount(2, $this->logger->records);
+        self::assertSame('error', $this->logger->records[0]['level']);
+        self::assertSame(['payment_id' => 42, 'paynow_payment_id' => 'P-2', 'reason' => 'Could not reach Paynow API.'], $this->logger->records[0]['context']);
+        self::assertSame('error', $this->logger->records[1]['level']);
+        self::assertSame(['payment_id' => 42, 'paynow_payment_ids' => ['P-1', 'P-0']], $this->logger->records[1]['context']);
+        $this->assertLogHasNoSecrets();
+    }
+
+    public function test_transport_error_for_the_last_open_payment_logs_no_unchecked_payments(): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::payment($method, ['P-2', 'P-3']);
+        $notifyRequest = self::notifyRequest($payment, $method, 'P-3');
+
+        $this->handleWithFailure($notifyRequest, 'status', new PaynowTransportException('Could not reach Paynow API.'));
+
+        self::assertCount(1, $this->logger->records);
+        self::assertSame('P-2', $this->logger->records[0]['context']['paynow_payment_id']);
+    }
+
+    public function test_payment_still_open_after_the_expire_request_is_logged_as_an_error(): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::payment($method, ['P-1', 'P-2']);
+        $notifyRequest = self::notifyRequest($payment, $method, 'P-1');
+
+        $this->handle($notifyRequest, [$notifyRequest], ['P-1' => PaymentStatus::STATUS_CONFIRMED], afterExpire: ['P-2' => PaymentStatus::STATUS_PENDING]);
+
+        self::assertSame(PaymentStatus::STATUS_PENDING, PaymentDetails::of($payment)->getStatus('P-2'));
+        self::assertCount(1, $this->logger->records);
+        self::assertSame('error', $this->logger->records[0]['level']);
+        self::assertSame(['payment_id' => 42, 'paynow_payment_id' => 'P-2', 'reason' => 'The expiry is not confirmed after the expire request.'], $this->logger->records[0]['context']);
+    }
+
+    public function test_payment_paid_during_the_expire_request_is_recorded_as_a_duplicate(): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::payment($method, ['P-1', 'P-2']);
+        $notifyRequest = self::notifyRequest($payment, $method, 'P-1');
+        $client = $this->client([]);
+        $client->method('getPaymentStatus')->willReturnCallback(fn (PaynowCredentials $credentials, string $paymentId): PaymentStatus => new PaymentStatus($paymentId, 'P-1' === $paymentId || [] !== $this->expired ? PaymentStatus::STATUS_CONFIRMED : PaymentStatus::STATUS_NEW));
+
+        $this->handle($notifyRequest, [$notifyRequest], [], client: $client, synchronizer: self::synchronizer($client));
+
+        self::assertSame([['P-2', FakePaynow::API_KEY]], $this->expired);
+        self::assertSame('P-1', PaymentDetails::of($payment)->getCompletedPaymentId());
+        self::assertSame([['type' => PaymentDetails::WARNING_DUPLICATE_PAYMENT, 'payment_id' => 'P-2']], PaymentDetails::of($payment)->warnings());
+        self::assertSame(PaymentInterface::STATE_COMPLETED, $payment->getState());
+        self::assertSame([], $this->logger->records);
+    }
+
+    public function test_paid_payment_with_another_amount_is_not_recorded_as_a_duplicate_but_logged(): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::payment($method, ['P-1']);
+        $details = PaymentDetails::of($payment);
+        $details->addPayment('P-2', self::EXTERNAL_ID, 999, 'PLN', PaymentStatus::STATUS_NEW);
+        $details->save();
+        $notifyRequest = self::notifyRequest($payment, $method, 'P-1');
+        $client = $this->client(['P-2' => new PaynowApiException('Paynow API answered with HTTP 409.', 409)]);
+        $client->method('getPaymentStatus')->willReturnCallback(static fn (PaynowCredentials $credentials, string $paymentId): PaymentStatus => new PaymentStatus($paymentId, PaymentStatus::STATUS_CONFIRMED));
+
+        $this->handle($notifyRequest, [$notifyRequest], [], client: $client, synchronizer: self::synchronizer($client));
+
+        self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $notifyRequest->getState());
+        self::assertSame(PaymentInterface::STATE_COMPLETED, $payment->getState());
+        self::assertSame('P-1', PaymentDetails::of($payment)->getCompletedPaymentId());
+        self::assertSame([], PaymentDetails::of($payment)->warnings());
+        self::assertCount(1, $this->logger->records);
+        self::assertSame('error', $this->logger->records[0]['level']);
+        self::assertSame(['payment_id' => 42, 'paynow_payment_id' => 'P-2', 'reason' => 'Paynow API answered with HTTP 409.'], $this->logger->records[0]['context']);
+    }
+
+    public function test_other_open_payment_of_a_method_without_credentials_is_logged_and_the_next_one_is_expired(): void
+    {
+        $method = self::paynowMethod();
+        $payment = self::payment($method, ['P-1']);
+        $details = PaymentDetails::of($payment);
+        $details->addPayment('P-2', self::EXTERNAL_ID, 1500, 'PLN', PaymentStatus::STATUS_NEW, 'PAYNOW2');
+        $details->addPayment('P-3', self::EXTERNAL_ID, 1500, 'PLN', PaymentStatus::STATUS_NEW, 'PAYNOW');
+        $details->save();
+        $notifyRequest = self::notifyRequest($payment, $method, 'P-3');
+        $paymentMethodRepository = self::createStub(PaymentMethodRepositoryInterface::class);
+        $paymentMethodRepository->method('findOneBy')->willReturn(self::paynowMethod([PaynowGateway::CONFIG_ENVIRONMENT => 'sandbox'], 'PAYNOW2'));
+
+        $this->handle($notifyRequest, [$notifyRequest], ['P-3' => PaymentStatus::STATUS_CONFIRMED], paymentMethodRepository: $paymentMethodRepository);
+
+        self::assertSame([['P-1', FakePaynow::API_KEY]], $this->expired);
+        self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $notifyRequest->getState());
+        self::assertSame('error', $this->logger->records[0]['level']);
+        self::assertSame(['payment_id' => 42, 'paynow_payment_id' => 'P-2', 'reason' => 'Payment method "PAYNOW2" is missing the Paynow "api_key" setting.'], $this->logger->records[0]['context']);
+    }
+
+    #[TestWith(['PAYNOW2', FakePaynow::OTHER_API_KEY])]
+    #[TestWith([null, FakePaynow::API_KEY])]
+    public function test_other_open_payment_is_expired_with_the_method_that_created_it_or_the_method_of_the_notification_url(?string $methodCode, string $apiKey): void
+    {
+        $method = self::paynowMethod();
+        $otherMethod = self::paynowMethod([
+            PaynowGateway::CONFIG_ENVIRONMENT => 'sandbox',
+            PaynowGateway::CONFIG_API_KEY => FakePaynow::OTHER_API_KEY,
+            PaynowGateway::CONFIG_SIGNATURE_KEY => FakePaynow::OTHER_SIGNATURE_KEY,
+        ], 'PAYNOW2');
+        $payment = self::payment($method, ['P-1']);
+        $details = PaymentDetails::of($payment);
+        $details->addPayment('P-2', self::EXTERNAL_ID, 1500, 'PLN', PaymentStatus::STATUS_NEW, $methodCode);
+        $details->save();
+        $notifyRequest = self::notifyRequest($payment, $method, 'P-1');
+        $paymentMethodRepository = self::createStub(PaymentMethodRepositoryInterface::class);
+        $paymentMethodRepository->method('findOneBy')->willReturn($otherMethod);
+
+        $this->handle($notifyRequest, [$notifyRequest], ['P-1' => PaymentStatus::STATUS_CONFIRMED], paymentMethodRepository: $paymentMethodRepository);
+
+        self::assertSame([['P-2', $apiKey]], $this->expired);
+    }
+
     /**
      * @param list<PaymentRequestInterface>|null $requests null runs the handler without a payment request repository
      * @param array<string, string> $paynowStatuses
      * @param PaymentMethodRepositoryInterface<PaymentMethodInterface>|null $paymentMethodRepository
+     * @param array<string, PaynowException> $statusFailures
+     * @param array<string, string|PaynowException> $afterExpire status, or failure to read it, after the expire request (default: EXPIRED)
      */
-    private function handle(PaymentRequestInterface $notifyRequest, ?array $requests, array $paynowStatuses, ?PaynowException $exception = null, ?PaymentLockerInterface $locker = null, ?string $result = null, ?PaynowClientInterface $client = null, ?PaymentMethodRepositoryInterface $paymentMethodRepository = null): void
+    private function handle(PaymentRequestInterface $notifyRequest, ?array $requests, array $paynowStatuses, ?PaynowException $exception = null, ?PaymentLockerInterface $locker = null, ?string $result = null, ?PaynowClientInterface $client = null, ?PaymentMethodRepositoryInterface $paymentMethodRepository = null, array $statusFailures = [], array $afterExpire = [], ?PaymentSynchronizerInterface $synchronizer = null): void
     {
         $paymentRequestProvider = self::createStub(PaymentRequestProviderInterface::class);
         $paymentRequestProvider->method('provide')->willReturn($notifyRequest);
 
-        $synchronizer = self::createStub(PaymentSynchronizerInterface::class);
-        $synchronizer->method('synchronize')->willReturnCallback(function (PaymentInterface $synchronized, string $paymentId, mixed $credentials, ?string $externalId) use ($paynowStatuses, $exception, $result): string {
+        $fakeSynchronizer = self::createStub(PaymentSynchronizerInterface::class);
+        $fakeSynchronizer->method('synchronize')->willReturnCallback(function (PaymentInterface $synchronized, string $paymentId, mixed $credentials, ?string $externalId) use ($paynowStatuses, $exception, $result, $statusFailures, $afterExpire): string {
+            $statusAfterExpire = in_array($paymentId, array_column($this->expired, 0), true) ? $afterExpire[$paymentId] ?? PaymentStatus::STATUS_EXPIRED : null;
+            if ($statusAfterExpire instanceof PaynowException) {
+                throw $statusAfterExpire;
+            }
+
+            $exception = $statusFailures[$paymentId] ?? $exception;
             if ($exception instanceof PaynowException) {
                 throw $exception;
             }
 
             $this->synchronized[] = [$paymentId, $externalId];
             $details = PaymentDetails::of($synchronized);
-            $status = $paynowStatuses[$paymentId] ?? PaymentStatus::STATUS_NEW;
+            $status = $statusAfterExpire ?? $paynowStatuses[$paymentId] ?? PaymentStatus::STATUS_NEW;
             $changed = $details->getStatus($paymentId) !== $status;
             $details->recordStatus($paymentId, $status);
             $details->save();
@@ -556,8 +752,8 @@ final class NotifyPaymentRequestHandlerTest extends TestCase
             $paymentRequestProvider,
             new CredentialsResolver(),
             new NotificationParser(new SignatureVerifier()),
-            $synchronizer,
-            $client ?? self::createStub(PaynowClientInterface::class),
+            $synchronizer ?? $fakeSynchronizer,
+            $client ?? $this->client([]),
             $locker ?? self::createStub(PaymentLockerInterface::class),
             new PaymentStateMachine(),
             $this->logger,
@@ -566,6 +762,38 @@ final class NotifyPaymentRequestHandlerTest extends TestCase
         );
 
         $handler(new NotifyPaymentRequest('3f2504e0-4f89-11d3-9a0c-0305e82c3301'));
+    }
+
+    /**
+     * Pays with P-3 while Paynow fails for P-2.
+     */
+    private function handleWithFailure(PaymentRequestInterface $notifyRequest, string $failing, PaynowException $exception): void
+    {
+        $client = $this->client('expire' === $failing ? ['P-2' => $exception] : []);
+        $statusFailures = 'status' === $failing ? ['P-2' => $exception] : [];
+        $this->handle($notifyRequest, [$notifyRequest], ['P-3' => PaymentStatus::STATUS_CONFIRMED], client: $client, statusFailures: $statusFailures, afterExpire: 'status after expire' === $failing ? ['P-2' => $exception] : []);
+    }
+
+    private static function synchronizer(PaynowClientInterface $client): PaymentSynchronizerInterface
+    {
+        return new PaymentSynchronizer($client, new PaymentValidator(), new PaymentStateApplier(new PaymentStateMachine()));
+    }
+
+    /**
+     * @param array<string, PaynowException> $expireFailures
+     */
+    private function client(array $expireFailures): PaynowClientInterface&Stub
+    {
+        $client = self::createStub(PaynowClientInterface::class);
+        $client->method('expirePayment')->willReturnCallback(function (PaynowCredentials $credentials, string $paymentId) use ($expireFailures): void {
+            if (isset($expireFailures[$paymentId])) {
+                throw $expireFailures[$paymentId];
+            }
+
+            $this->expired[] = [$paymentId, $credentials->apiKey];
+        });
+
+        return $client;
     }
 
     private function assertLogHasNoSecrets(): void

@@ -121,6 +121,7 @@ final readonly class NotifyPaymentRequestHandler
 
         if (PaymentStateApplierInterface::RESULT_COMPLETED === $result) {
             $paidMethod = $this->methodOfPaynowPayment($this->paymentMethodRepository, PaymentDetails::of($payment), $notification->paymentId, $method);
+            $this->expireOtherPayments($this->synchronizer, $this->client, $this->credentialsResolver, $this->paymentMethodRepository, $payment, $method);
             $this->restorePaidMethod($this->paymentRequestRepository, $paymentRequest, $payment, $paidMethod, $notification->paymentId);
         }
     }

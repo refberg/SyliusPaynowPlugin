@@ -7,6 +7,7 @@ namespace Refberg\SyliusPaynowPlugin\CommandHandler;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 use Refberg\SyliusPaynowPlugin\Api\Exception\PaynowException;
+use Refberg\SyliusPaynowPlugin\Api\PaynowClientInterface;
 use Refberg\SyliusPaynowPlugin\Command\StatusPaymentRequest;
 use Refberg\SyliusPaynowPlugin\Config\CredentialsResolverInterface;
 use Refberg\SyliusPaynowPlugin\Config\InvalidConfigurationException;
@@ -45,6 +46,7 @@ final readonly class StatusPaymentRequestHandler
         private PaymentRequestProviderInterface $paymentRequestProvider,
         private CredentialsResolverInterface $credentialsResolver,
         private PaymentSynchronizerInterface $synchronizer,
+        private PaynowClientInterface $client,
         private PaymentLockerInterface $paymentLocker,
         private StateMachineInterface $stateMachine,
         private LoggerInterface $logger = new NullLogger(),
@@ -91,6 +93,7 @@ final readonly class StatusPaymentRequestHandler
             ]);
             $this->failRequest($paymentRequest, $exception->getMessage());
             if (null !== $paid) {
+                $this->expireOtherPayments($this->synchronizer, $this->client, $this->credentialsResolver, $this->paymentMethodRepository, $payment, $paymentRequest->getMethod());
                 $this->restorePaidMethod($this->paymentRequestRepository, $paymentRequest, $payment, ...$paid);
             }
 
@@ -106,6 +109,7 @@ final readonly class StatusPaymentRequestHandler
             'paynow_status' => null !== $currentPaymentId ? $details->getStatus($currentPaymentId) : null,
         ]);
         if (null !== $paid) {
+            $this->expireOtherPayments($this->synchronizer, $this->client, $this->credentialsResolver, $this->paymentMethodRepository, $payment, $paymentRequest->getMethod());
             $this->restorePaidMethod($this->paymentRequestRepository, $paymentRequest, $payment, ...$paid);
         }
     }

@@ -106,6 +106,13 @@ was deleted are read with the method of the payment request. A Paynow payment wh
 Paynow method (incomplete settings or another gateway) is skipped with a warning in the log, and the other Paynow
 payments are still checked.
 
+When a Paynow payment completes the payment, the plugin asks Paynow to expire the other open Paynow payments of that
+payment and reads their status again. A payment that is already paid is not expired: it is recorded as
+`duplicate_payment` in the payment details and needs a manual refund. If the amount or currency of the Sylius payment
+changed after that other Paynow payment was created, `duplicate_payment` is not recorded, only an error is logged.
+An error is also logged when the expiry fails or is not confirmed. When Paynow is unreachable, the remaining payments
+are not checked and an error with their IDs is logged. After each of these errors check the payments in the Paynow panel.
+
 ## Cancellation
 
 When a Paynow payment is cancelled in Sylius (for example when the order is cancelled), the plugin expires every

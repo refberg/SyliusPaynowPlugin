@@ -139,7 +139,8 @@ final class RefbergSyliusPaynowExtensionTest extends TestCase
         self::assertSame([['bus' => 'sylius.payment_request.command_bus']], $handler->getTag('messenger.message_handler'));
         self::assertSame([['channel' => 'paynow']], $handler->getTag('monolog.logger'));
         self::assertEquals(new Reference(PaymentSynchronizerInterface::class), $handler->getArgument(2));
-        self::assertEquals(new Reference(PaymentLockerInterface::class), $handler->getArgument(3));
+        self::assertEquals(new Reference(PaynowClientInterface::class), $handler->getArgument(3));
+        self::assertEquals(new Reference(PaymentLockerInterface::class), $handler->getArgument(4));
         self::assertEquals(new Reference('sylius.repository.payment_request'), $handler->getArgument('$paymentRequestRepository'));
         self::assertEquals(new Reference('sylius.repository.payment_method'), $handler->getArgument('$paymentMethodRepository'));
 
