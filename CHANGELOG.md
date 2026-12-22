@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-22
+
+First stable release. Checked on the Paynow sandbox on 2026-12-22: creating a payment, paying it with a Paynow
+notification or a status check, a failed payment, expiring, cancelling and requesting a refund, the notification
+signature and the first retries after HTTP 503. Not confirmed: the final status of a refund and the refund
+notifications (the sandbox refunds stayed `PENDING`). The README lists all assumptions.
+
 ### Fixed
 
 - When several Sylius payment methods use the same Paynow shop, a notification that arrives at the URL of another method
@@ -24,6 +31,9 @@
   method, or with the same one after switching away and back), and then the first one was confirmed, the second one
   could still be paid and nothing was logged about it. A Paynow error does not block the paid payment and is logged
   as an error; when Paynow is unreachable, the remaining open payments are not checked and their IDs are logged.
+- When the Paynow API answers HTTP 404 for a payment or refund that the plugin created, its notification is answered
+  with HTTP 5xx, so Paynow retries it, and a warning is logged. This works only with a synchronous payment request
+  transport (`sync://`). In 0.9.1 the notification was answered with HTTP 200 and not retried.
 
 ## [0.9.1] - 2026-12-21
 

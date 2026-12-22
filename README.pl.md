@@ -2,19 +2,17 @@
 
 Bramka płatności Paynow (mBank) dla Syliusa 2, oparta na Sylius Payment Requests (bez Payum).
 
-Wersja 0.9 to wersja wstępna. Utworzenie płatności, sprawdzenie statusu po zapłacie, wygaszanie, anulowanie i zwrot
-zostały uruchomione na sandboxie Paynow 2026-12-21, ale notyfikacje Paynow i część założeń, od których zależy stan
-płatności, nie są potwierdzone (zob.
-[Założenia niepotwierdzone na sandboxie Paynow](#założenia-niepotwierdzone-na-sandboxie-paynow)).
-Wersja 1.0 pojawi się po ich sprawdzeniu.
+Utworzenie płatności, jej opłacenie notyfikacją Paynow albo odczytem statusu, wygaszanie, anulowanie i zlecenie zwrotu
+sprawdzono na sandboxie Paynow 2026-12-22. Końcowy status zwrotu i notyfikacje zwrotów nie są potwierdzone: zwroty
+w sandboxie zostały w `PENDING`. Pełna lista:
+[Założenia niepotwierdzone na sandboxie Paynow](#założenia-niepotwierdzone-na-sandboxie-paynow).
 
 ## Instalacja
 
-1. Dodaj repozytorium z GitHuba (wersja 0.9 nie jest opublikowana w Packagist) i zainstaluj pakiet:
+1. Zainstaluj pakiet:
 
    ```bash
-   composer config repositories.refberg-sylius-paynow-plugin vcs https://github.com/refberg/SyliusPaynowPlugin
-   composer require refberg/sylius-paynow-plugin:^0.9
+   composer require refberg/sylius-paynow-plugin
    ```
 
 2. Zarejestruj bundle w `config/bundles.php`, jeśli Symfony Flex tego nie zrobił:
@@ -79,8 +77,9 @@ Notyfikacje z brakującym lub niepoprawnym nagłówkiem `Signature` albo niepopr
 zapisywane. Notyfikacje, do których nie pasuje żadna płatność, dostają HTTP 404. Gdy metoda płatności nie ma danych
 dostępowych, endpoint odpowiada HTTP 503 przy każdym transporcie, a płatność kończy notyfikacja doręczona po
 uzupełnieniu danych dostępowych w panelu admina. Gdy API Paynow jest niedostępne, zwraca błąd przejściowy (HTTP 5xx,
-408 lub 429) albo nieczytelną odpowiedź, albo odrzuca dane dostępowe pluginu (HTTP 401/403), endpoint odpowiada
-HTTP 5xx, a płatność kończy późniejsza notyfikacja. Działa to tylko przy synchronicznym transporcie payment requestów
+408 lub 429) albo nieczytelną odpowiedź, nie znajduje płatności utworzonej przez plugin (HTTP 404, w logu jest też
+ostrzeżenie) albo odrzuca dane dostępowe pluginu (HTTP 401/403), endpoint odpowiada HTTP 5xx,
+a płatność kończy późniejsza notyfikacja. Działa to tylko przy synchronicznym transporcie payment requestów
 (`sync://`). Przy asynchronicznym transporcie (`SYLIUS_MESSENGER_TRANSPORT_PAYMENT_REQUEST_DSN` inny niż `sync://`)
 takie notyfikacje dostają HTTP 200, więc Paynow ich nie ponawia. Messenger ponawia je zgodnie z `retry_strategy`
 transportu `payment_request`, a potem wysyła wiadomość do transportu błędów `payment_request_failed`. Domyślnie jest to
@@ -115,7 +114,7 @@ Gdy płatność Paynow zostanie anulowana w Syliusie (np. razem z zamówieniem),
 płatności Paynow tej płatności, które mogą jeszcze zostać opłacone (`PATCH /v3/payments/{paymentId}/expire`), a potem
 odczytuje ich status (`GET /v3/payments/{paymentId}/status`), każdą z danymi dostępowymi metody Paynow, która ją
 utworzyła. Płatności Paynow utworzone, zanim plugin zaczął zapisywać tę metodę, i płatności Paynow, których metodę
-usunięto, używają metody payment requestu; dla płatności Paynow innego sklepu Paynow powinno odmówić wygaszenia.
+usunięto, używają metody payment requestu; dla płatności Paynow innego sklepu Paynow odmawia wygaszenia.
 Jeśli Paynow odmówi wygaszenia, płatność nie ma potem statusu `EXPIRED` (np. została już opłacona) albo metoda, która
 ją utworzyła, nie jest już skonfigurowaną metodą Paynow (niepełne ustawienia albo inna bramka), ta płatność Paynow
 nie zostaje wygaszona i zapisywany jest błąd w logu, pozostałe płatności Paynow są wygaszane dalej, a żądanie
@@ -158,37 +157,44 @@ Z każdym zwrotem plugin wysyła do Paynow adres notyfikacji `https://<twój-skl
 (externalId opłaconej płatności Paynow), więc w panelu Paynow nic nie ustawiasz. Paynow wysyła na niego notyfikację,
 gdy zwrot osiągnie status `SUCCESSFUL`, `FAILED` albo `CANCELLED`. Podpis jest weryfikowany, a status zwrotu jest
 odczytywany z API Paynow (`GET /v3/refunds/{refundId}/status`), a nie brany z notyfikacji, i zapisywany w danych
-płatności. Gdy zwrot nie jest jeszcze zapisany przy tej płatności (notyfikacja wyprzedziła zapis zwrotu) albo API
-nie pokazuje jeszcze statusu końcowego z notyfikacji, endpoint odpowiada HTTP 5xx, więc Paynow ponawia notyfikację (tylko przy transporcie
-`sync://`, zob. [Notyfikacje](#notyfikacje)). Zwrot `FAILED` albo `CANCELLED` zapisuje błąd w logu: zrób wtedy zwrot
-w panelu Paynow. Płatność w Syliusie pozostaje zwrócona. Jeśli żądania zwrotu są przetwarzane asynchronicznie
+płatności. Gdy zwrot nie jest jeszcze zapisany przy tej płatności (notyfikacja wyprzedziła zapis zwrotu), API go
+nie znajduje (HTTP 404, w logu jest też ostrzeżenie) albo nie pokazuje jeszcze statusu końcowego z notyfikacji, endpoint
+odpowiada HTTP 5xx, więc Paynow ponawia notyfikację (tylko przy transporcie `sync://`,
+zob. [Notyfikacje](#notyfikacje)). Zwrot `FAILED` albo `CANCELLED` zapisuje błąd w logu: zrób wtedy zwrot
+w panelu Paynow. Płatność w Syliusie pozostaje zwrócona. Dostarczanie notyfikacji zwrotów opisano za dokumentacją
+Paynow i nie jest ono potwierdzone na sandboxie (zob.
+[Założenia niepotwierdzone na sandboxie Paynow](#założenia-niepotwierdzone-na-sandboxie-paynow)).
+Jeśli żądania zwrotu są przetwarzane asynchronicznie
 (`SYLIUS_MESSENGER_TRANSPORT_PAYMENT_REQUEST_DSN` inny niż `sync://`), ustaw `framework.router.default_uri` na publiczny
 adres sklepu, żeby adres notyfikacji był generowany poprawnie.
 
 ## Założenia niepotwierdzone na sandboxie Paynow
 
 Te punkty pochodzą z dokumentacji Paynow i są pokryte testami na `tests/Support/FakePaynow.php`, który implementuje je
-zgodnie z opisem. Wiersze oznaczone „Potwierdzone 2026-12-21” sprawdzono na sandboxie Paynow (`tests/Sandbox`
-i bezpośrednie wywołania API z publicznymi kluczami sklepu sandboxowego) na kodzie tego wydania. Notyfikacji Paynow
-nie dało się sprawdzić: publiczny sklep sandboxowy wysyła je na adres ustawiony w jego panelu Paynow, nie do
-testowanego sklepu. Pozostałe wiersze sprawdź przed uruchomieniem produkcyjnym, z własnym sklepem sandboxowym Paynow
-i publicznym adresem sklepu.
+zgodnie z opisem. Kolumna „Sandbox” mówi, co i kiedy sprawdzono na sandboxie Paynow: 2026-12-21 z wersją 0.9
+(`tests/Sandbox` i bezpośrednie wywołania API z publicznymi kluczami sklepu sandboxowego), a 2026-12-22 z osobnym
+sklepem sandboxowym, którego adres notyfikacji wskazywał na aplikację testową. Żadnej notyfikacji
+nie sprawdzono na żywo na końcowym kodzie wersji 1.0.0, tylko na kodzie sprzed obsługi HTTP 404 z API Paynow przy
+przetwarzaniu notyfikacji. `tests/Sandbox` (utworzenie, odczyt i anulowanie płatności, zlecenie zwrotu) uruchomiono
+ponownie 2026-12-22, przed ostatnią zmianą kodu, która dotyczy tylko notyfikacji o zwrocie.
+Wiersze niepotwierdzone w pełni sprawdź przed uruchomieniem produkcyjnym, z własnym sklepem
+sandboxowym Paynow i publicznym adresem sklepu.
 
 | Założenie | Sandbox | Gdzie |
 |-----------|---------|-------|
 | `POST /v3/payments` z podpisem v3 tworzy płatność i zwraca `paymentId`, `status` oraz `redirectUrl` paywalla; ten sam `Idempotency-Key` z tym samym body zwraca tę samą płatność, z innym body HTTP 400. | Potwierdzone 2026-12-21 | `PaynowClient`, `CapturePaymentRequestHandler` |
-| `GET /v3/payments/{paymentId}/status` zwraca `CONFIRMED` dla opłaconej płatności i `ERROR` dla nieudanej; kwoty i waluty nie zwraca, więc są porównywane z wartościami wysłanymi przy tworzeniu. | Potwierdzone 2026-12-21 | `PaynowClient`, `PaymentValidator` |
+| `GET /v3/payments/{paymentId}/status` zwraca `CONFIRMED` dla opłaconej płatności i `ERROR` dla nieudanej; kwoty i waluty nie zwraca, więc są porównywane z wartościami wysłanymi przy tworzeniu. | Potwierdzone 2026-12-21 (2026-12-22 jeden odczyt zaraz po utworzeniu dostał HTTP 404, co nie powtórzyło się w późniejszych przebiegach testów; notyfikacja obsługiwana w takiej chwili dostaje HTTP 5xx, więc Paynow ją ponawia) | `PaynowClient`, `PaymentValidator` |
 | `REJECTED`, `ABANDONED` i `CANCELLED` oznaczają nieudaną płatność Paynow: żądanie płatności (capture) kończy się niepowodzeniem, a klient może zapłacić ponownie ze sklepu. Płatność `REJECTED`, tak jak `ERROR`, jest wtedy wygaszana w Paynow; płatność `ABANDONED` albo `CANCELLED` jest traktowana jako zamknięta i nie jest już sprawdzana. | Niepotwierdzone (widziane tylko `NEW`, `PENDING`, `CONFIRMED`, `ERROR` i `EXPIRED`) | `PaymentStatus`, `PaymentDetails`, `CaptureFailedListener` |
 | Płatność innego sklepu Paynow (inny klucz API) dostaje HTTP 404 przy odczycie statusu i przy `expire`. | Potwierdzone 2026-12-21 | `PaynowClient`, `StatusPaymentRequestHandler`, `CancelPaymentRequestHandler` |
 | `PATCH /v3/payments/{paymentId}/expire` odpowiada HTTP 204 dla płatności `NEW`, `PENDING` i `ERROR`, a status jest `EXPIRED` od razu po nim; dla płatności `EXPIRED` znów HTTP 204, dla `CONFIRMED` HTTP 409. | Potwierdzone 2026-12-21 | `PaynowClient`, `CancelPaymentRequestHandler`, `CaptureCancelledListener`, `CaptureFailedListener` |
-| Płatności wygaszonej w trakcie płacenia (trwa autoryzacja w banku lub kartą) nie da się już potwierdzić. | Niepotwierdzone (wygaszona płatność BLIK w `PENDING` została `EXPIRED`) | `CaptureCancelledListener` |
-| `expireRecoveredPayments: true` wygasza też płatność utworzoną przez ponowienie w Paynow (`ABANDONED`, nowy `paymentId` z tym samym `externalId`). Ponawianie trzeba wyłączyć w panelu Paynow. | Niepotwierdzone (w publicznym sklepie sandboxowym nie da się ustawić ponawiania) | `PaynowClient`, `CaptureFailedListener` |
+| Płatności wygaszonej w trakcie płacenia (trwa autoryzacja w banku lub kartą) nie da się już potwierdzić. | Potwierdzone częściowo: wygaszona płatność BLIK w `PENDING` została `EXPIRED` (2026-12-21), a kod BLIK wpisany po wygaszeniu, na stronie otwartej przed nim, został odrzucony (2026-12-22). Trwającej autoryzacji w banku lub kartą nie sprawdzono | `CaptureCancelledListener` |
+| `expireRecoveredPayments: true` wygasza też płatność utworzoną przez ponowienie w Paynow (`ABANDONED`, nowy `paymentId` z tym samym `externalId`). Ponawianie trzeba wyłączyć w panelu Paynow. | Niepotwierdzone (ponawiania nie sprawdzono) | `PaynowClient`, `CaptureFailedListener` |
 | `POST /v3/payments/{paymentId}/refunds` tworzy pełny zwrot (`PENDING`); ten sam `Idempotency-Key` z tym samym body zwraca ten sam zwrot, drugi pełny zwrot dostaje HTTP 400 (`REFUND_AMOUNT_TOO_LARGE`), a zwrot wygaszonej płatności HTTP 402. `reason` jest opcjonalne. | Potwierdzone 2026-12-21 | `PaynowClient`, `RefundPaymentRequestHandler` |
-| Paynow robi zwrot z salda sklepu i tylko przy włączonym dla sklepu harmonogramie wypłat „Once a day” (zob. [Zwroty](#zwroty)). | Niepotwierdzone (zwroty w sandboxie tylko przyjęte: HTTP 201, `PENDING`; `INSUFFICIENT_BALANCE_FUNDS` niewidziane, harmonogram wypłat publicznego sklepu sandboxowego nieznany) | `RefundPaymentRequestHandler` |
+| Paynow robi zwrot z salda sklepu i tylko przy włączonym dla sklepu harmonogramie wypłat „Once a day” (zob. [Zwroty](#zwroty)). | Potwierdzone 2026-12-22 tylko saldo: saldo sklepu w panelu Paynow spadło o kwotę zwrotów zaraz po ich zleceniu, gdy zwroty były jeszcze w `PENDING`. Warunku harmonogramu wypłat i `INSUFFICIENT_BALANCE_FUNDS` nie sprawdzono | `RefundPaymentRequestHandler` |
 | Po odrzuceniu zlecenia zwrotu z danym `Idempotency-Key` ten sam klucz z tym samym body dostaje HTTP 200 z pustym body; plugin oznacza wtedy zlecenie zwrotu jako nieudane. | Potwierdzone 2026-12-21 | `PaynowClient` |
-| Notyfikacje płatności są podpisane HMAC-SHA256 z surowego body (nagłówek `Signature`, sprawdzony na wektorach testowych z dokumentacji Paynow), a Paynow ponawia je po HTTP 5xx. | Niepotwierdzone | `SignatureVerifier`, `NotifyPaymentRequestHandler` |
-| Notyfikacje zwrotu trafiają na `notificationUrl` zwrotu z zachowanym query stringiem (`?externalId=…`), tylko dla statusu końcowego, i są ponawiane po HTTP 5xx. Paynow przyjmuje taki `notificationUrl`. | Potwierdzone 2026-12-21 tylko przyjęcie adresu (zwroty w sandboxie zostały w `PENDING` dłużej niż 30 minut) | `RefundPaymentRequestHandler`, `NotifyPaymentRequestHandler` |
-| `GET /v3/refunds/{refundId}/status` zwraca status zwrotu; dla zwrotu innego sklepu Paynow odpowiada HTTP 404. | Potwierdzone 2026-12-21 (tylko `PENDING`; `SUCCESSFUL`, `FAILED`, `CANCELLED` niewidziane) | `PaynowClient` |
+| Notyfikacje płatności są podpisane HMAC-SHA256 z surowego body (nagłówek `Signature`, sprawdzony na wektorach testowych z dokumentacji Paynow), a Paynow ponawia je po HTTP 5xx. | Potwierdzone 2026-12-22 (ponawianie sprawdzone po HTTP 503 wymuszonym przed aplikacją i tylko przez pierwsze ok. 5 minut: po ok. 1, 2, 3 i 5 minutach) | `SignatureVerifier`, `NotifyPaymentRequestHandler` |
+| Notyfikacje zwrotu trafiają na `notificationUrl` zwrotu z zachowanym query stringiem (`?externalId=…`), tylko dla statusu końcowego, i są ponawiane po HTTP 5xx. Paynow przyjmuje taki `notificationUrl`. | Potwierdzone 2026-12-21 tylko przyjęcie adresu. Notyfikacje są niepotwierdzone: zwroty w sandboxie zostały w `PENDING` dłużej niż 2 godziny i nie przyszła żadna notyfikacja zwrotu (2026-12-22) | `RefundPaymentRequestHandler`, `NotifyPaymentRequestHandler` |
+| `GET /v3/refunds/{refundId}/status` zwraca status zwrotu; dla zwrotu innego sklepu Paynow odpowiada HTTP 404. | Potwierdzone 2026-12-21 tylko dla `PENDING`; statusy końcowe `SUCCESSFUL`, `FAILED` i `CANCELLED` są niepotwierdzone (2026-12-22 zwroty nadal `PENDING` po ponad 2 godzinach) | `PaynowClient` |
 | Produkcyjne API (`api.paynow.pl`) zachowuje się jak sandbox. | Niepotwierdzone | `Environment` |
 
 ## Testy na sandboxie Paynow
