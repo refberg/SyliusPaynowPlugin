@@ -74,10 +74,10 @@ the shop. A Paynow error only logs a warning; then check the payment in the Payn
 to another payment method after paying in Paynow, the confirmed Paynow payment sets the payment method back
 to the Paynow method that was paid, records the `paid_with_previous_payment_method` warning and logs a warning.
 
-Paynow has one notification URL per shop (set in the Paynow panel), so use a separate Paynow shop (API key) for each
-Sylius payment method. If two Sylius payment methods use the same Paynow shop, a notification for a payment of one
-method may arrive at the URL of the other; the confirmed payment then gets the method of the notification URL and
-a false `paid_with_previous_payment_method` warning.
+Paynow has one notification URL per shop (set in the Paynow panel). Sylius payment methods can share a Paynow shop
+if they have the same keys; set the URL of any of them in the panel. A paid payment gets the payment method that created
+the Paynow payment, or the method of the notification URL when that method is not recorded or was deleted.
+For payment methods of different Paynow shops, set in the panel of each shop the URL of its own method.
 
 Notifications with a missing or invalid `Signature` header or an invalid body get HTTP 400 and are not stored.
 Notifications that match no payment get HTTP 404. When the payment method has no credentials, the endpoint answers

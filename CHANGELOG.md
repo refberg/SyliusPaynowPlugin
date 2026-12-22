@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- When several Sylius payment methods use the same Paynow shop, a notification that arrives at the URL of another method
+  sets the payment method that created the Paynow payment. In 0.9.1, when a payment of method B was confirmed
+  at the URL of method A:
+  - if the order still used method B and its capture payment request was open (`processing`), the endpoint answered
+    with HTTP 500 and the payment was not marked as paid by the notification,
+  - if that capture payment request was already cancelled (the customer switched to another method and back to B),
+    the payment got method A with a false `paid_with_previous_payment_method` warning,
+  - if the customer had switched to method A, the payment kept method A without a warning; after a switch to any
+    other method it got method A instead of B.
+- A `status` payment request created through the API with a different payment method than the one that created
+  the confirmed Paynow payment marks the payment as paid and restores the paid method also when the customer had
+  switched the order to another payment method. In 0.9.1 the API then answered with HTTP 422 and the payment was not
+  marked as paid. The customer's return to the shop was not affected.
+
 ## [0.9.1] - 2026-12-21
 
 ### Changed

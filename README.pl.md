@@ -70,10 +70,10 @@ ponownie ze sklepu. Błąd Paynow tylko loguje ostrzeżenie; wtedy sprawdź pła
 po zapłacie w Paynow zmienił metodę płatności, potwierdzona płatność Paynow przywraca opłaconą metodę Paynow,
 zapisuje ostrzeżenie `paid_with_previous_payment_method` i loguje ostrzeżenie.
 
-Paynow ma jeden adres notyfikacji na sklep (ustawiany w panelu Paynow), więc dla każdej metody płatności Syliusa użyj
-osobnego sklepu Paynow (klucza API). Jeśli dwie metody płatności Syliusa używają tego samego sklepu Paynow, notyfikacja
-płatności jednej metody może trafić na adres drugiej; potwierdzona płatność dostaje wtedy metodę z adresu notyfikacji
-i fałszywe ostrzeżenie `paid_with_previous_payment_method`.
+Paynow ma jeden adres notyfikacji na sklep (ustawiany w panelu Paynow). Metody płatności Syliusa mogą dzielić sklep
+Paynow, jeśli mają te same klucze; w panelu ustaw adres dowolnej z nich. Opłacona płatność dostaje metodę, która
+utworzyła płatność Paynow, a gdy ta metoda nie jest zapisana albo została usunięta, metodę z adresu notyfikacji.
+Dla metod z różnych sklepów Paynow ustaw w panelu każdego sklepu adres jego własnej metody.
 
 Notyfikacje z brakującym lub niepoprawnym nagłówkiem `Signature` albo niepoprawnym body dostają HTTP 400 i nie są
 zapisywane. Notyfikacje, do których nie pasuje żadna płatność, dostają HTTP 404. Gdy metoda płatności nie ma danych

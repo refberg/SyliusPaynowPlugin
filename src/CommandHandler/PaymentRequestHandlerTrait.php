@@ -97,12 +97,20 @@ trait PaymentRequestHandlerTrait
         return $method instanceof PaymentMethodInterface ? $method : $fallback;
     }
 
-    // Refunds from Sylius use the payment's method, so it must be the Paynow method that was paid.
-    private function restorePaidMethod(PaymentInterface $payment, PaymentMethodInterface $method, string $paymentId): void
+    /**
+     * Refunds from Sylius use the payment's method, so it must be the Paynow method that was paid.
+     *
+     * @param PaymentRequestRepositoryInterface<PaymentRequestInterface>|null $paymentRequestRepository
+     * @param PaymentRequestInterface $paymentRequest the handled request, already completed or failed
+     */
+    private function restorePaidMethod(?PaymentRequestRepositoryInterface $paymentRequestRepository, PaymentRequestInterface $paymentRequest, PaymentInterface $payment, PaymentMethodInterface $method, string $paymentId): void
     {
         if ($payment->getMethod() === $method) {
             return;
         }
+
+        // On a method change Sylius cancels the requests of other methods that are open in the database, so the finished ones are saved first.
+        $paymentRequestRepository?->add($paymentRequest);
 
         $previousMethod = $payment->getMethod();
         $payment->setMethod($method);

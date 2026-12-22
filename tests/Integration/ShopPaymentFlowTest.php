@@ -10,6 +10,7 @@ use PHPUnit\Framework\Attributes\TestWith;
 use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentDetails;
 use Refberg\SyliusPaynowPlugin\PaynowGateway;
+use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
 use Symfony\Component\HttpFoundation\Response;
 use Tests\Refberg\SyliusPaynowPlugin\Support\FakePaynow;
@@ -575,6 +576,79 @@ final class ShopPaymentFlowTest extends IntegrationTestCase
         self::assertSame([['type' => PaymentDetails::WARNING_PAYMENT_METHOD_CHANGED, 'payment_id' => $paymentId]], PaymentDetails::of($payment)->warnings());
     }
 
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_notification_at_the_url_of_another_method_of_the_same_paynow_shop_keeps_the_paid_method(bool $switchedAndBack): void
+    {
+        $payment = $this->createPlacedOrder();
+        $paidMethod = $this->createPaynowMethod('PAYNOW2');
+        $payment->setMethod($paidMethod);
+        $this->em()->flush();
+        $this->payInShop();
+        [$paymentId] = $this->paynow->paymentIds();
+        if ($switchedAndBack) {
+            $payment = $this->reloadPayment($payment);
+            $payment->setMethod($this->createBankTransferMethod($payment));
+            $this->em()->flush();
+            $payment = $this->reloadPayment($payment);
+            $payment->setMethod($this->em()->find($paidMethod::class, $paidMethod->getId()));
+            $this->em()->flush();
+        }
+        $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_CONFIRMED);
+
+        self::assertSame(Response::HTTP_OK, $this->notifyPayment($paymentId)->getStatusCode());
+
+        $payment = $this->reloadPayment($payment);
+        self::assertSame('completed', $payment->getState());
+        self::assertSame('PAYNOW2', $payment->getMethod()?->getCode());
+        self::assertSame([], PaymentDetails::of($payment)->warnings());
+    }
+
+    #[TestWith([self::METHOD_CODE])]
+    #[TestWith(['BANK_TRANSFER'])]
+    public function test_notification_at_the_url_of_another_method_restores_the_paid_method_after_the_customer_switched(string $switchedTo): void
+    {
+        $payment = $this->createPaymentSwitchedFromPaynow2($switchedTo);
+        [$paymentId] = $this->paynow->paymentIds();
+        $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_CONFIRMED);
+
+        for ($attempt = 1; $attempt <= 2; ++$attempt) {
+            self::assertSame(Response::HTTP_OK, $this->notifyPayment($paymentId)->getStatusCode());
+
+            $payment = $this->reloadPayment($payment);
+            self::assertSame('completed', $payment->getState());
+            self::assertSame('PAYNOW2', $payment->getMethod()?->getCode());
+            self::assertSame([['type' => PaymentDetails::WARNING_PAYMENT_METHOD_CHANGED, 'payment_id' => $paymentId]], PaymentDetails::of($payment)->warnings());
+            $notifies = $this->paymentRequests(PaymentRequestInterface::ACTION_NOTIFY);
+            self::assertCount($attempt, $notifies);
+            foreach ($notifies as $notify) {
+                self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $notify->getState());
+            }
+        }
+    }
+
+    #[TestWith([self::METHOD_CODE])]
+    #[TestWith(['BANK_TRANSFER'])]
+    public function test_status_requested_through_the_api_with_another_method_restores_the_paid_method(string $switchedTo): void
+    {
+        $payment = $this->createPaymentSwitchedFromPaynow2($switchedTo);
+        [$paymentId] = $this->paynow->paymentIds();
+        $this->paynow->setStatus($paymentId, PaymentStatus::STATUS_CONFIRMED);
+
+        $created = $this->postPaymentRequest([
+            'paymentId' => $payment->getId(),
+            'paymentMethodCode' => self::METHOD_CODE,
+            'action' => PaymentRequestInterface::ACTION_STATUS,
+        ]);
+
+        self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $created['state'] ?? null, (string) $this->client->getResponse()->getContent());
+        $payment = $this->reloadPayment($payment);
+        self::assertSame('completed', $payment->getState());
+        self::assertSame('PAYNOW2', $payment->getMethod()?->getCode());
+        self::assertSame([['type' => PaymentDetails::WARNING_PAYMENT_METHOD_CHANGED, 'payment_id' => $paymentId]], PaymentDetails::of($payment)->warnings());
+        self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $this->paymentRequests(PaymentRequestInterface::ACTION_STATUS)[0]->getState());
+    }
+
     #[TestWith([FakePaynow::API_KEY, FakePaynow::SIGNATURE_KEY])]
     #[TestWith([FakePaynow::OTHER_API_KEY, FakePaynow::OTHER_SIGNATURE_KEY])]
     public function test_returning_from_the_payment_of_another_paynow_method_checks_the_old_payment_with_the_method_that_created_it(string $apiKey, string $signatureKey): void
@@ -613,5 +687,21 @@ final class ShopPaymentFlowTest extends IntegrationTestCase
 
         self::assertSame('new', $this->reloadPayment($payment)->getState());
         self::assertCount(0, $this->paymentRequests(PaymentRequestInterface::ACTION_NOTIFY));
+    }
+
+    private function createPaymentSwitchedFromPaynow2(string $methodCode): PaymentInterface
+    {
+        $payment = $this->createPlacedOrder();
+        $paynow = $payment->getMethod();
+        self::assertNotNull($paynow);
+        $payment->setMethod($this->createPaynowMethod('PAYNOW2'));
+        $this->em()->flush();
+        $this->payInShop();
+
+        $payment = $this->reloadPayment($payment);
+        $payment->setMethod(self::METHOD_CODE === $methodCode ? $this->em()->find($paynow::class, $paynow->getId()) : $this->createBankTransferMethod($payment));
+        $this->em()->flush();
+
+        return $this->reloadPayment($payment);
     }
 }

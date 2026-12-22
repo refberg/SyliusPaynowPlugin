@@ -22,7 +22,9 @@ use Refberg\SyliusPaynowPlugin\Payment\PaymentSynchronizerInterface;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Bundle\PaymentBundle\Provider\PaymentRequestProviderInterface;
 use Sylius\Component\Core\Model\PaymentInterface;
+use Sylius\Component\Payment\Model\PaymentMethodInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
+use Sylius\Component\Payment\Repository\PaymentMethodRepositoryInterface;
 use Sylius\Component\Payment\Repository\PaymentRequestRepositoryInterface;
 
 /**
@@ -43,6 +45,7 @@ final readonly class NotifyPaymentRequestHandler
 
     /**
      * @param PaymentRequestRepositoryInterface<PaymentRequestInterface>|null $paymentRequestRepository
+     * @param PaymentMethodRepositoryInterface<PaymentMethodInterface>|null $paymentMethodRepository
      */
     public function __construct(
         private PaymentRequestProviderInterface $paymentRequestProvider,
@@ -54,6 +57,7 @@ final readonly class NotifyPaymentRequestHandler
         private StateMachineInterface $stateMachine,
         private LoggerInterface $logger = new NullLogger(),
         private ?PaymentRequestRepositoryInterface $paymentRequestRepository = null,
+        private ?PaymentMethodRepositoryInterface $paymentMethodRepository = null,
     ) {
     }
 
@@ -106,9 +110,6 @@ final readonly class NotifyPaymentRequestHandler
             return;
         }
 
-        if (PaymentStateApplierInterface::RESULT_COMPLETED === $result) {
-            $this->restorePaidMethod($payment, $method, $notification->paymentId);
-        }
         $this->closeCaptureRequests($this->paymentRequestRepository, $payment, $notification->paymentId);
 
         $this->completeRequest($paymentRequest, [
@@ -117,6 +118,11 @@ final readonly class NotifyPaymentRequestHandler
             'result' => $result,
             'payment_state' => $payment->getState(),
         ]);
+
+        if (PaymentStateApplierInterface::RESULT_COMPLETED === $result) {
+            $paidMethod = $this->methodOfPaynowPayment($this->paymentMethodRepository, PaymentDetails::of($payment), $notification->paymentId, $method);
+            $this->restorePaidMethod($this->paymentRequestRepository, $paymentRequest, $payment, $paidMethod, $notification->paymentId);
+        }
     }
 
     private function handleRefund(PaymentRequestInterface $paymentRequest, PaymentInterface $payment, RefundNotification $notification, PaynowCredentials $credentials): void

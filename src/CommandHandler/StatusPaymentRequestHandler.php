@@ -57,6 +57,7 @@ final readonly class StatusPaymentRequestHandler
     {
         $paymentRequest = $this->paymentRequestProvider->provide($command);
         $payment = self::corePayment($paymentRequest);
+        $paid = null;
 
         try {
             $method = $paymentRequest->getMethod();
@@ -79,7 +80,7 @@ final readonly class StatusPaymentRequestHandler
                     continue;
                 }
                 if (PaymentStateApplierInterface::RESULT_COMPLETED === $this->synchronizer->synchronize($payment, $paymentId, $paymentCredentials)) {
-                    $this->restorePaidMethod($payment, $paynowPaymentMethod, $paymentId);
+                    $paid = [$paynowPaymentMethod, $paymentId];
                 }
             }
             $this->closeCaptureRequests($this->paymentRequestRepository, $payment);
@@ -89,6 +90,9 @@ final readonly class StatusPaymentRequestHandler
                 'reason' => $exception->getMessage(),
             ]);
             $this->failRequest($paymentRequest, $exception->getMessage());
+            if (null !== $paid) {
+                $this->restorePaidMethod($this->paymentRequestRepository, $paymentRequest, $payment, ...$paid);
+            }
 
             return;
         }
@@ -101,5 +105,8 @@ final readonly class StatusPaymentRequestHandler
             'payment_id' => $currentPaymentId,
             'paynow_status' => null !== $currentPaymentId ? $details->getStatus($currentPaymentId) : null,
         ]);
+        if (null !== $paid) {
+            $this->restorePaidMethod($this->paymentRequestRepository, $paymentRequest, $payment, ...$paid);
+        }
     }
 }

@@ -164,6 +164,7 @@ final class RefbergSyliusPaynowExtensionTest extends TestCase
         self::assertEquals(new Reference(PaynowClientInterface::class), $handler->getArgument(4));
         self::assertEquals(new Reference(PaymentLockerInterface::class), $handler->getArgument(5));
         self::assertEquals(new Reference('sylius.repository.payment_request'), $handler->getArgument('$paymentRequestRepository'));
+        self::assertEquals(new Reference('sylius.repository.payment_method'), $handler->getArgument('$paymentMethodRepository'));
 
         $commandProvider = $container->getDefinition('refberg_paynow.command_provider.notify');
         self::assertSame([NotifyPaymentRequest::class], $commandProvider->getArguments());
