@@ -2,12 +2,13 @@
 
 ## [Unreleased]
 
-## [1.0.0] - 2026-12-22
+## [1.0.0] - 2026-12-23
 
 First stable release. Checked on the Paynow sandbox on 2026-12-22: creating a payment, paying it with a Paynow
-notification or a status check, a failed payment, expiring, cancelling and requesting a refund, the notification
-signature and the first retries after HTTP 503. Not confirmed: the final status of a refund and the refund
-notifications (the sandbox refunds stayed `PENDING`). The README lists all assumptions.
+notification or a status check, a failed payment, expiring, cancelling, a refund up to its `SUCCESSFUL` notification,
+the notification signature and the first retries of payment notifications after HTTP 5xx. Not confirmed, among others:
+Paynow payment recovery, `FAILED` and `CANCELLED` refunds, and expiring a payment during a bank or card
+authorization. The README lists all assumptions.
 
 ### Fixed
 

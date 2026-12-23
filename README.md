@@ -5,9 +5,9 @@
 
 Paynow (mBank) payment gateway for Sylius 2, built on Sylius Payment Requests (no Payum).
 
-Creating a payment, paying it with a Paynow notification or a status check, expiring, cancelling and requesting a refund
-were checked on the Paynow sandbox on 2026-12-22. The final status of a refund and the refund notifications are not
-confirmed: the sandbox refunds stayed `PENDING`. See
+Creating a payment, paying it with a Paynow notification or a status check, expiring, cancelling and refunding,
+including the notification of a successful refund, were checked on the Paynow sandbox on 2026-12-22. Some assumptions
+are not confirmed, for example payment recovery and failed refunds. See
 [Assumptions not confirmed on the Paynow sandbox](#assumptions-not-confirmed-on-the-paynow-sandbox) for the full list.
 
 ## Installation
@@ -165,8 +165,8 @@ details. When the refund is not recorded on that payment yet (the notification c
 the API does not find it (HTTP 404, also logged as a warning) or does not show the notified final status yet,
 the endpoint answers with HTTP 5xx, so Paynow retries the notification (only with the `sync://` transport,
 see [Notifications](#notifications)). A `FAILED` or `CANCELLED` refund logs an error: make
-the refund in the Paynow panel. The payment stays refunded in Sylius. The delivery of refund notifications is described
-after the Paynow documentation and is not confirmed on the sandbox (see
+the refund in the Paynow panel. The payment stays refunded in Sylius. On the sandbox only the notification
+of a `SUCCESSFUL` refund was checked (see
 [Assumptions not confirmed on the Paynow sandbox](#assumptions-not-confirmed-on-the-paynow-sandbox)).
 If refund requests are processed asynchronously
 (`SYLIUS_MESSENGER_TRANSPORT_PAYMENT_REQUEST_DSN` other than `sync://`), set `framework.router.default_uri` to the
@@ -178,7 +178,8 @@ These points come from the Paynow documentation and are covered by tests against
 which implements them as described. The "Sandbox" column says what was checked on the Paynow sandbox and when:
 on 2026-12-21 with version 0.9 (`tests/Sandbox` and direct API calls with the public sandbox shop keys),
 and on 2026-12-22 with a separate sandbox shop whose notification URL pointed to the test application.
-Payment notifications were checked live on the final code of version 1.0.0. `tests/Sandbox` (creating, reading and cancelling a payment, requesting
+Payment notifications and one refund notification were checked live on the final code of version 1.0.0.
+`tests/Sandbox` (creating, reading and cancelling a payment, requesting
 a refund) was run again on 2026-12-22, before the last code change, which affects only refund notifications.
 Before going live, check the rows that are not fully confirmed with your own Paynow sandbox shop and a public shop URL.
 
@@ -195,8 +196,8 @@ Before going live, check the rows that are not fully confirmed with your own Pay
 | Paynow refunds from the shop balance and only with the "Once a day" payout schedule enabled for the shop (see [Refunds](#refunds)). | Only the balance confirmed 2026-12-22: the shop balance in the Paynow panel dropped by the refunded amount right after the requests, with the refunds still `PENDING`. The payout schedule condition and `INSUFFICIENT_BALANCE_FUNDS` were not checked | `RefundPaymentRequestHandler` |
 | After a refund request with an `Idempotency-Key` was refused, the same key with the same body is answered with HTTP 200 and an empty body; the plugin then fails the refund payment request. | Confirmed 2026-12-21 | `PaynowClient` |
 | Payment notifications are signed with HMAC-SHA256 of the raw body (the `Signature` header, checked against the test vectors from the Paynow documentation) and Paynow retries them after HTTP 5xx. | Confirmed 2026-12-22 (retries checked after HTTP 503 forced in front of the application, only for about the first 5 minutes: after about 1, 2, 3 and 5 minutes; and once, after about 1 minute, after HTTP 500 from the plugin caused by a simulated HTTP 404 from the Paynow API) | `SignatureVerifier`, `NotifyPaymentRequestHandler` |
-| Refund notifications are sent to the `notificationUrl` of the refund with its query string (`?externalId=…`) kept, only for the final status, and retried after HTTP 5xx. Paynow accepts such a `notificationUrl`. | Only the acceptance of the URL confirmed 2026-12-21. The notifications are not confirmed: the sandbox refunds stayed `PENDING` for more than 2 hours and no refund notification arrived (2026-12-22) | `RefundPaymentRequestHandler`, `NotifyPaymentRequestHandler` |
-| `GET /v3/refunds/{refundId}/status` returns the refund status; for a refund of another Paynow shop it answers HTTP 404. | Confirmed 2026-12-21 for `PENDING` only; the final statuses `SUCCESSFUL`, `FAILED` and `CANCELLED` are not confirmed (refunds still `PENDING` after more than 2 hours on 2026-12-22) | `PaynowClient` |
+| Refund notifications are sent to the `notificationUrl` of the refund with its query string (`?externalId=…`) kept, only for the final status, and retried after HTTP 5xx. Paynow accepts such a `notificationUrl`. | Confirmed 2026-12-22 for one `SUCCESSFUL` refund: one signed notification arrived with the query string kept, about 6 hours after the refund request. Notifications of `FAILED` and `CANCELLED` refunds and the retries of refund notifications were not checked | `RefundPaymentRequestHandler`, `NotifyPaymentRequestHandler` |
+| `GET /v3/refunds/{refundId}/status` returns the refund status; for a refund of another Paynow shop it answers HTTP 404. | Confirmed for `PENDING` (2026-12-21) and `SUCCESSFUL` (2026-12-22); `FAILED` and `CANCELLED` not seen | `PaynowClient` |
 | The production API (`api.paynow.pl`) behaves like the sandbox. | Not confirmed | `Environment` |
 
 ## Tests against the Paynow sandbox
