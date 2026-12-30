@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [1.0.0] - 2026-12-23
+## [1.0.0] - 2026-12-30
 
 First stable release. Checked on the Paynow sandbox on 2026-12-22: creating a payment, paying it with a Paynow
 notification or a status check, a failed payment, expiring, cancelling, a refund up to its `SUCCESSFUL` notification,
