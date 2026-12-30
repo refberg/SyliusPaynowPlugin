@@ -214,6 +214,9 @@ błędem HTTP 500 (`NonUniqueResultException` w Syliusie); przed 2.2.10 Sylius n
 płatności. Używaj najnowszego wydania 2.2.x lub 2.3.x: starsze wydania mają znane podatności (Composer odmawia ich
 instalacji, jeśli nie wyłączysz blokady bezpieczeństwa).
 
+Stan na 2026-12-30: Composer nie wykona też nowej instalacji na Symfony 6.4 bez wyłączenia blokady bezpieczeństwa, bo
+wydania API Platform obsługujące Symfony 6.4 mają znane podatności. Używaj Symfony 7.4 lub nowszego.
+
 ## Licencja
 
 MIT, zob. [LICENSE](LICENSE).

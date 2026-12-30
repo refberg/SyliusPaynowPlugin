@@ -51,8 +51,8 @@ final readonly class PaynowNotifyPaymentProvider implements NotifyPaymentProvide
     {
         try {
             $credentials = $this->credentialsResolver->resolve($paymentMethod);
-        } catch (InvalidConfigurationException) {
-            throw new ServiceUnavailableHttpException(null, 'Paynow payment method is not configured.');
+        } catch (InvalidConfigurationException $exception) {
+            throw new ServiceUnavailableHttpException(null, 'Paynow payment method is not configured.', $exception);
         }
 
         $notification = $this->notificationParser->parse($request->getContent(), $request->headers->get('Signature'), $credentials);
