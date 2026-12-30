@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The status check continues with the older open Paynow payments of the payment when reading a newer one fails with an
+  API error; before, a confirmed older one waited for its notification.
+
 ## [1.0.0] - 2026-12-30
 
 First stable release. Checked on the Paynow sandbox on 2026-12-22: creating a payment, paying it with a Paynow

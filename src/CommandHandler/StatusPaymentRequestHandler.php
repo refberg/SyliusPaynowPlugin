@@ -7,6 +7,7 @@ namespace Refberg\SyliusPaynowPlugin\CommandHandler;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 use Refberg\SyliusPaynowPlugin\Api\Exception\PaynowException;
+use Refberg\SyliusPaynowPlugin\Api\Exception\PaynowTransportException;
 use Refberg\SyliusPaynowPlugin\Api\PaynowClientInterface;
 use Refberg\SyliusPaynowPlugin\Command\StatusPaymentRequest;
 use Refberg\SyliusPaynowPlugin\Config\CredentialsResolverInterface;
@@ -60,6 +61,7 @@ final readonly class StatusPaymentRequestHandler
         $paymentRequest = $this->paymentRequestProvider->provide($command);
         $payment = self::corePayment($paymentRequest);
         $paid = null;
+        $firstError = null;
 
         try {
             $method = $paymentRequest->getMethod();
@@ -81,11 +83,23 @@ final readonly class StatusPaymentRequestHandler
 
                     continue;
                 }
-                if (PaymentStateApplierInterface::RESULT_COMPLETED === $this->synchronizer->synchronize($payment, $paymentId, $paymentCredentials)) {
-                    $paid = [$paynowPaymentMethod, $paymentId];
+
+                try {
+                    if (PaymentStateApplierInterface::RESULT_COMPLETED === $this->synchronizer->synchronize($payment, $paymentId, $paymentCredentials)) {
+                        $paid = [$paynowPaymentMethod, $paymentId];
+                    }
+                } catch (PaynowException $exception) {
+                    $firstError ??= $exception;
+                    // Every further timeout would keep the payment locked longer.
+                    if ($exception instanceof PaynowTransportException) {
+                        break;
+                    }
                 }
             }
             $this->closeCaptureRequests($this->paymentRequestRepository, $payment);
+            if ($firstError instanceof PaynowException) {
+                throw $firstError;
+            }
         } catch (PaynowException|InvalidConfigurationException $exception) {
             $this->logger->warning('Could not check Paynow payment status.', [
                 'payment_id' => $payment->getId(),

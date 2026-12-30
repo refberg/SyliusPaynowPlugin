@@ -707,6 +707,21 @@ final class ShopPaymentFlowTest extends IntegrationTestCase
         self::assertSame(PaymentStatus::STATUS_EXPIRED, PaymentDetails::of($payment)->getStatus($otherPaymentId));
     }
 
+    public function test_return_from_paynow_completes_the_payment_paid_with_the_older_paynow_payment_when_reading_the_newer_one_fails(): void
+    {
+        [$payment, $paidPaymentId, $newerPaymentId] = $this->createPaymentWithTwoPaynowPayments(self::METHOD_CODE);
+        $this->paynow->setStatus($paidPaymentId, PaymentStatus::STATUS_CONFIRMED);
+        $this->paynow->failNextRequest(503, pathPattern: sprintf('#/%s/status$#', $newerPaymentId));
+
+        self::assertTrue($this->returnFromPaynow($newerPaymentId)->isRedirect());
+
+        self::assertSame('completed', $this->reloadPayment($payment)->getState());
+        $details = $this->details($payment);
+        self::assertSame($paidPaymentId, $details->getCompletedPaymentId());
+        self::assertSame(PaymentStatus::STATUS_EXPIRED, $details->getStatus($newerPaymentId));
+        self::assertSame(PaymentRequestInterface::STATE_FAILED, $this->paymentRequests(PaymentRequestInterface::ACTION_STATUS)[0]->getState());
+    }
+
     public function test_other_open_paynow_payment_of_the_same_method_is_expired_when_the_old_one_pays_the_payment(): void
     {
         [$payment, $paidPaymentId, $otherPaymentId] = $this->createPaymentWithTwoPaynowPayments(self::METHOD_CODE);
