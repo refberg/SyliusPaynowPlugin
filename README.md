@@ -219,6 +219,9 @@ fail with HTTP 500 (`NonUniqueResultException` in Sylius); before 2.2.10, Sylius
 payment request action. Use the latest 2.2.x or 2.3.x release: older releases have known security vulnerabilities
 (Composer refuses to install them unless you disable its security blocking).
 
+As of 2026-12-30, Composer cannot make a new installation on Symfony 6.4 either, unless its security blocking is
+disabled: the API Platform releases that support Symfony 6.4 have known vulnerabilities. Use Symfony 7.4 or newer.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
