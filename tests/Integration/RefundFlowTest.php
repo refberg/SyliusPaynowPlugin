@@ -13,8 +13,11 @@ use Sylius\Component\Payment\Model\PaymentRequestInterface;
 use Sylius\Component\Payment\PaymentTransitions;
 use Symfony\Component\HttpFoundation\Response;
 use Tests\Refberg\SyliusPaynowPlugin\Support\FakePaynow;
+use Tests\Refberg\SyliusPaynowPlugin\Support\MemoryLogger;
+use function array_column;
 use function array_filter;
 use function array_key_first;
+use function array_keys;
 use function array_map;
 use function array_values;
 use function count;
@@ -137,6 +140,28 @@ final class RefundFlowTest extends IntegrationTestCase
         $this->paynow->setRefundStatus($refundId, RefundStatus::STATUS_SUCCESSFUL);
         self::assertSame(Response::HTTP_OK, $this->notifyRefund($body, self::signNotification($body))->getStatusCode());
         self::assertSame(RefundStatus::STATUS_SUCCESSFUL, $this->details($payment)->getRefundStatus($refundId));
+    }
+
+    public function test_failed_refund_not_found_in_the_paynow_api_is_retried_and_then_recorded_and_logged(): void
+    {
+        $manualRefund = 'Paynow refund failed or was cancelled; refund the payment manually in the Paynow panel.';
+        $logger = new MemoryLogger();
+        self::getContainer()->set('monolog.logger.paynow', $logger);
+        [$payment] = $this->paidPayment();
+        $this->refundInAdmin($payment);
+        $refundId = $this->refundId();
+        $this->paynow->setRefundStatus($refundId, RefundStatus::STATUS_FAILED);
+        $this->paynow->failNextRequest(404, 'NOT_FOUND', '#/refunds/[^/]+/status$#');
+        $body = FakePaynow::refundNotificationBody($refundId, RefundStatus::STATUS_FAILED);
+
+        self::assertGreaterThanOrEqual(500, $this->notifyRefund($body, self::signNotification($body))->getStatusCode());
+        self::assertSame(RefundStatus::STATUS_PENDING, $this->details($payment)->getRefundStatus($refundId));
+        self::assertNotContains($manualRefund, array_column($logger->records, 'message'));
+
+        self::assertSame(Response::HTTP_OK, $this->notifyRefund($body, self::signNotification($body))->getStatusCode());
+        self::assertSame(RefundStatus::STATUS_FAILED, $this->details($payment)->getRefundStatus($refundId));
+        self::assertCount(1, array_keys(array_column($logger->records, 'message'), $manualRefund, true));
+        self::assertSame('refunded', $this->reloadPayment($payment)->getState());
     }
 
     public function test_cancelled_refund_is_recorded_and_the_payment_stays_refunded(): void

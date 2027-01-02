@@ -2,6 +2,43 @@
 
 ## [Unreleased]
 
+## [1.0.0] - 2027-01-02
+
+First stable release. Checked on the Paynow sandbox on 2026-12-22: creating a payment, paying it with a Paynow
+notification or a status check, a failed payment, expiring, cancelling, a refund up to its `SUCCESSFUL` notification,
+the notification signature and the first retries of payment notifications after HTTP 5xx. Not confirmed, among others:
+Paynow payment recovery, `FAILED` and `CANCELLED` refunds, and expiring a payment during a bank or card
+authorization. The README lists all assumptions.
+
+### Fixed
+
+- When several Sylius payment methods use the same Paynow shop, a notification that arrives at the URL of another method
+  sets the payment method that created the Paynow payment. In 0.9.1, when a payment of method B was confirmed
+  at the URL of method A:
+  - if the order still used method B and its capture payment request was open (`processing`), the endpoint answered
+    with HTTP 500 and the payment was not marked as paid by the notification,
+  - if that capture payment request was already cancelled (the customer switched to another method and back to B),
+    the payment got method A with a false `paid_with_previous_payment_method` warning,
+  - if the customer had switched to method A, the payment kept method A without a warning; after a switch to any
+    other method it got method A instead of B.
+- A `status` payment request created through the API with a different payment method than the one that created
+  the confirmed Paynow payment marks the payment as paid and restores the paid method also when the customer had
+  switched the order to another payment method. In 0.9.1 the API then answered with HTTP 422 and the payment was not
+  marked as paid. The customer's return to the shop was not affected.
+- When a Paynow payment completes the payment, the plugin reads the status of the other open Paynow payments of that
+  payment, asks Paynow to expire those that may still be paid and reads their status again, to reduce the risk that
+  the customer pays twice.
+  In 0.9.1, when the customer switched the payment method and opened a second Paynow payment (with another Paynow
+  method, or with the same one after switching away and back), and then the first one was confirmed, the second one
+  could still be paid and nothing was logged about it. A Paynow error does not block the paid payment and is logged
+  as an error; when Paynow is unreachable, the remaining open payments are not checked and their IDs are logged.
+- When the Paynow API answers HTTP 404 for a payment or refund that the plugin created, its notification is answered
+  with HTTP 5xx, so Paynow retries it, and a warning is logged. This works only with a synchronous payment request
+  transport (`sync://`). In 0.9.1 the notification was answered with HTTP 200 and not retried.
+- The status check continues with the older open Paynow payments of the payment when reading a newer one fails with an
+  API error. In 0.9.1 a confirmed older one waited for its notification. When Paynow is unreachable, the check still
+  stops. This fix was checked only by tests against a fake Paynow API, not on the sandbox.
+
 ## [0.9.1] - 2026-12-21
 
 ### Changed

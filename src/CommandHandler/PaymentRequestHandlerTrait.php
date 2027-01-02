@@ -6,8 +6,14 @@ namespace Refberg\SyliusPaynowPlugin\CommandHandler;
 
 use LogicException;
 use Psr\Log\LoggerInterface;
+use Refberg\SyliusPaynowPlugin\Api\Exception\PaynowException;
+use Refberg\SyliusPaynowPlugin\Api\Exception\PaynowTransportException;
 use Refberg\SyliusPaynowPlugin\Api\Model\PaymentStatus;
+use Refberg\SyliusPaynowPlugin\Api\PaynowClientInterface;
+use Refberg\SyliusPaynowPlugin\Config\CredentialsResolverInterface;
+use Refberg\SyliusPaynowPlugin\Config\InvalidConfigurationException;
 use Refberg\SyliusPaynowPlugin\Payment\PaymentDetails;
+use Refberg\SyliusPaynowPlugin\Payment\PaymentSynchronizerInterface;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Payment\Model\PaymentMethodInterface;
@@ -15,6 +21,7 @@ use Sylius\Component\Payment\Model\PaymentRequestInterface;
 use Sylius\Component\Payment\PaymentRequestTransitions;
 use Sylius\Component\Payment\Repository\PaymentMethodRepositoryInterface;
 use Sylius\Component\Payment\Repository\PaymentRequestRepositoryInterface;
+use function array_slice;
 use function in_array;
 use function is_string;
 
@@ -97,12 +104,20 @@ trait PaymentRequestHandlerTrait
         return $method instanceof PaymentMethodInterface ? $method : $fallback;
     }
 
-    // Refunds from Sylius use the payment's method, so it must be the Paynow method that was paid.
-    private function restorePaidMethod(PaymentInterface $payment, PaymentMethodInterface $method, string $paymentId): void
+    /**
+     * Refunds from Sylius use the payment's method, so it must be the Paynow method that was paid.
+     *
+     * @param PaymentRequestRepositoryInterface<PaymentRequestInterface>|null $paymentRequestRepository
+     * @param PaymentRequestInterface $paymentRequest the handled request, already completed or failed
+     */
+    private function restorePaidMethod(?PaymentRequestRepositoryInterface $paymentRequestRepository, PaymentRequestInterface $paymentRequest, PaymentInterface $payment, PaymentMethodInterface $method, string $paymentId): void
     {
         if ($payment->getMethod() === $method) {
             return;
         }
+
+        // On a method change Sylius cancels the requests of other methods that are open in the database, so the finished ones are saved first.
+        $paymentRequestRepository?->add($paymentRequest);
 
         $previousMethod = $payment->getMethod();
         $payment->setMethod($method);
@@ -116,6 +131,58 @@ trait PaymentRequestHandlerTrait
             'paynow_payment_id' => $paymentId,
             'switched_to_method' => $previousMethod?->getCode(),
         ]);
+    }
+
+    /**
+     * CaptureCancelledListener cannot do it: when Sylius cancels a capture request during the flush, its response data
+     * is still encrypted, and a capture request of the restored method is not cancelled at all.
+     *
+     * @param PaymentMethodRepositoryInterface<PaymentMethodInterface>|null $paymentMethodRepository
+     */
+    private function expireOtherPayments(PaymentSynchronizerInterface $synchronizer, PaynowClientInterface $client, CredentialsResolverInterface $credentialsResolver, ?PaymentMethodRepositoryInterface $paymentMethodRepository, PaymentInterface $payment, PaymentMethodInterface $fallback): void
+    {
+        $details = PaymentDetails::of($payment);
+        $openPaymentIds = $details->getOpenPaymentIds();
+        foreach ($openPaymentIds as $index => $paymentId) {
+            $exception = null;
+
+            try {
+                $credentials = $credentialsResolver->resolve($this->methodOfPaynowPayment($paymentMethodRepository, $details, $paymentId, $fallback));
+                $synchronizer->synchronize($payment, $paymentId, $credentials);
+                if (!in_array($paymentId, PaymentDetails::of($payment)->getOpenPaymentIds(), true)) {
+                    continue;
+                }
+
+                $client->expirePayment($credentials, $paymentId);
+                $synchronizer->synchronize($payment, $paymentId, $credentials);
+                if (!in_array($paymentId, PaymentDetails::of($payment)->getOpenPaymentIds(), true)) {
+                    continue;
+                }
+
+                $reason = 'The expiry is not confirmed after the expire request.';
+            } catch (PaynowException|InvalidConfigurationException $exception) {
+                $reason = $exception->getMessage();
+            }
+
+            $this->logger->error('Could not expire another open Paynow payment of a paid payment; check it in the Paynow panel.', [
+                'payment_id' => $payment->getId(),
+                'paynow_payment_id' => $paymentId,
+                'reason' => $reason,
+            ]);
+
+            // Each call may wait for the whole HTTP timeout while the payment row is locked.
+            if ($exception instanceof PaynowTransportException) {
+                $uncheckedPaymentIds = array_slice($openPaymentIds, $index + 1);
+                if ([] !== $uncheckedPaymentIds) {
+                    $this->logger->error('Paynow is unreachable, so other open Paynow payments of a paid payment were not checked; check them in the Paynow panel.', [
+                        'payment_id' => $payment->getId(),
+                        'paynow_payment_ids' => $uncheckedPaymentIds,
+                    ]);
+                }
+
+                return;
+            }
+        }
     }
 
     private static function corePayment(PaymentRequestInterface $paymentRequest): PaymentInterface
