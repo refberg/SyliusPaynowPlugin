@@ -178,9 +178,11 @@ These points come from the Paynow documentation and are covered by tests against
 which implements them as described. The "Sandbox" column says what was checked on the Paynow sandbox and when:
 on 2026-12-21 with version 0.9 (`tests/Sandbox` and direct API calls with the public sandbox shop keys),
 and on 2026-12-22 with a separate sandbox shop whose notification URL pointed to the test application.
-Payment notifications and one refund notification were checked live on the final code of version 1.0.0.
-`tests/Sandbox` (creating, reading and cancelling a payment, requesting
-a refund) was run again on 2026-12-22, before the last code change, which affects only refund notifications.
+Payment notifications and one refund notification were checked live on 2026-12-22. One later change affects behaviour:
+the status check continues with the older open payments when reading a newer one fails with an API error. That case is
+covered only by tests against `FakePaynow`. `tests/Sandbox` (creating, reading, paying and cancelling a payment,
+a failed payment, requesting a refund; the customer's return to the shop) was run again on the final code
+on 2027-01-02.
 Before going live, check the rows that are not fully confirmed with your own Paynow sandbox shop and a public shop URL.
 
 | Assumption | Sandbox | Where |

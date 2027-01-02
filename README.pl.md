@@ -174,9 +174,10 @@ Te punkty pochodzą z dokumentacji Paynow i są pokryte testami na `tests/Suppor
 zgodnie z opisem. Kolumna „Sandbox” mówi, co i kiedy sprawdzono na sandboxie Paynow: 2026-12-21 z wersją 0.9
 (`tests/Sandbox` i bezpośrednie wywołania API z publicznymi kluczami sklepu sandboxowego), a 2026-12-22 z osobnym
 sklepem sandboxowym, którego adres notyfikacji wskazywał na aplikację testową.
-Notyfikacje płatności i jedną notyfikację zwrotu sprawdzono na żywo na końcowym kodzie wersji 1.0.0.
-`tests/Sandbox` (utworzenie, odczyt i anulowanie płatności, zlecenie zwrotu) uruchomiono
-ponownie 2026-12-22, przed ostatnią zmianą kodu, która dotyczy tylko notyfikacji o zwrocie.
+Notyfikacje płatności i jedną notyfikację zwrotu sprawdzono na żywo 2026-12-22. Zachowanie zmieniła potem jedna poprawka:
+odczyt statusu sprawdza dalej starsze otwarte płatności, gdy odczyt nowszej kończy się błędem API. Ten przypadek
+sprawdzają tylko testy na `FakePaynow`. `tests/Sandbox` (utworzenie, odczyt, opłacenie i anulowanie płatności,
+płatność nieudana, zlecenie zwrotu; powrót klienta do sklepu) uruchomiono ponownie na końcowym kodzie 2027-01-02.
 Wiersze niepotwierdzone w pełni sprawdź przed uruchomieniem produkcyjnym, z własnym sklepem
 sandboxowym Paynow i publicznym adresem sklepu.
 

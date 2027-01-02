@@ -2,12 +2,7 @@
 
 ## [Unreleased]
 
-### Fixed
-
-- The status check continues with the older open Paynow payments of the payment when reading a newer one fails with an
-  API error; before, a confirmed older one waited for its notification.
-
-## [1.0.0] - 2026-12-30
+## [1.0.0] - 2027-01-02
 
 First stable release. Checked on the Paynow sandbox on 2026-12-22: creating a payment, paying it with a Paynow
 notification or a status check, a failed payment, expiring, cancelling, a refund up to its `SUCCESSFUL` notification,
@@ -40,6 +35,9 @@ authorization. The README lists all assumptions.
 - When the Paynow API answers HTTP 404 for a payment or refund that the plugin created, its notification is answered
   with HTTP 5xx, so Paynow retries it, and a warning is logged. This works only with a synchronous payment request
   transport (`sync://`). In 0.9.1 the notification was answered with HTTP 200 and not retried.
+- The status check continues with the older open Paynow payments of the payment when reading a newer one fails with an
+  API error. In 0.9.1 a confirmed older one waited for its notification. When Paynow is unreachable, the check still
+  stops. This fix was checked only by tests against a fake Paynow API, not on the sandbox.
 
 ## [0.9.1] - 2026-12-21
 
